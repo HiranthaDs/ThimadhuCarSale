@@ -285,6 +285,10 @@ export function reportViewUrl(reportId) {
   return `${BASE_URL}/reports/${reportId}/view`
 }
 
+export function isUploadedReport2(report) {
+  return Boolean(report.file_name && /-(?:Inspection Report 2|Scan2)$/i.test(report.registration_number || ""))
+}
+
 // A role with the Approve tick approves a pending report before the owner checks it.
 export function approveReport(token, reportId) {
   return apiRequest(`/reports/${reportId}/approve`, { method: "PATCH", token })

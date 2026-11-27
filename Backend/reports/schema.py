@@ -26,6 +26,7 @@ class InspectionReportOut(PrivateMediaResponse):
     waiting_for: list[str] = []
 
     editable: bool = False
+    can_delete: bool = False
     # Whether the signed-in user can give their role's approval now.
     can_approve: bool = False
 

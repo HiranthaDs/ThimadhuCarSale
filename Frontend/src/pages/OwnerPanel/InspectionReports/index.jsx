@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { deleteReport, downloadReportPdf, getReport, listReports, reportViewUrl, updateReport, updateReportStatus } from "../../../api/reports"
+import { deleteReport, downloadReportPdf, getReport, isUploadedReport2, listReports, reportViewUrl, updateReport, updateReportStatus } from "../../../api/reports"
 import { ApproveReportButton, ReportStatusBadge, ReportStatusFilter } from "../../TechnicianPanel/components/reportStatus"
 import { confirmDialog } from "../../../components/ConfirmDialog"
 import ApprovedBy from "../../../components/ApprovedBy"
@@ -307,7 +307,7 @@ export default function InspectionReports({ token, canReview = true, canCheck = 
                     "Needs Modifications"
                   )}
                 </button>
-                <button
+                {(!isUploadedReport2(report) || report.can_delete) && <button
                   type="button"
                   className="tp-reports-btn tp-reports-btn-danger"
                   disabled={busyId === report.id}
@@ -321,7 +321,7 @@ export default function InspectionReports({ token, canReview = true, canCheck = 
                   ) : (
                     "Delete"
                   )}
-                </button>
+                </button>}
               </div>
               )}
 

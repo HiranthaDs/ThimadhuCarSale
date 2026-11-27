@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { deleteReport, downloadReportPdf, listReports, reportViewUrl } from "../../../api/reports"
+import { deleteReport, downloadReportPdf, isUploadedReport2, listReports, reportViewUrl } from "../../../api/reports"
 import { ApproveReportButton, ReportStatusBadge, ReportStatusFilter } from "./reportStatus"
 import { confirmDialog } from "../../../components/ConfirmDialog"
 import ApprovedBy from "../../../components/ApprovedBy"
@@ -109,7 +109,7 @@ export default function Inspections({ token, canEdit = true, onEdit }) {
                   <ApprovedBy approvals={report.role_approvals} />
                 </div>
                 <div className="tp-reports-item-side">
-                  {canEdit && report.status !== "checked" && (
+                  {canEdit && !isUploadedReport2(report) && report.status !== "checked" && (
                     <button
                       type="button"
                       className="tp-reports-btn"
@@ -118,7 +118,7 @@ export default function Inspections({ token, canEdit = true, onEdit }) {
                       Edit
                     </button>
                   )}
-                  {canEdit && report.status === "pending" && (
+                  {(isUploadedReport2(report) ? report.can_delete : canEdit && report.status === "pending") && (
                     <button
                       type="button"
                       className="tp-reports-btn tp-reports-btn-danger"

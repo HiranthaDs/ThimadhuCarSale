@@ -10,9 +10,9 @@ from core.config import get_settings
 from auth.dependencies import require_owner, require_permission
 from auth.model import User
 from core.database import get_db
-from reports.model import REPORT_STATUSES, STATUS_PENDING, InspectionReportFormSchema
+from reports.model import REPORT_STATUSES, STATUS_CHECKED, STATUS_PENDING, InspectionReportFormSchema
 from reports.schema import InspectionReportDetail, InspectionReportOut, InspectionReportStatusUpdate, InspectionReportUpdate
-from reports.service import LEGACY_COPY_SUFFIX, ReportService, approval_permission
+from reports.service import LEGACY_COPY_SUFFIX, ReportService, approval_permission, is_scan2
 from reports.repository import ReportRepository
 from permissions.service import PermissionService
 from reports.schema import InspectionReportPair, ReportAttachmentRefs, ReportAttachmentUpload
@@ -78,11 +78,18 @@ def _can_edit(report, request: Request) -> bool:
     return "reports.review" in request.state.permissions or report.created_by == request.state.user_id
 
 
+def _can_delete_uploaded_scan2(report, request: Request) -> bool:
+    return (is_scan2(report.registration_number) and bool(report.file_name)
+            and report.status != STATUS_CHECKED and report.created_by == request.state.user_id
+            and "reports2.view" in request.state.permissions)
+
+
 def _to_out(report, request: Request, service: ReportService, schema=InspectionReportOut):
     out = schema.model_validate(service.annotate(report))
     if out.url.startswith("/"):
         out.url = str(request.base_url).rstrip("/") + f"/reports/{report.id}/download"
     out.editable = report.status != "checked" and _can_edit(report, request)
+    out.can_delete = _can_delete_uploaded_scan2(report, request)
     out.can_approve = (request.state.user_role.value in out.waiting_for
                        and approval_permission(report) in request.state.permissions)
     return out
@@ -385,11 +392,16 @@ def delete_report(
     report_id: uuid.UUID,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission("reports.create", "reports.review")),
+    current_user: User = Depends(require_permission("reports.create", "reports.review", "reports2.view")),
 ):
     service = ReportService(db, current_user)
     report = _get_report_or_404(service, report_id, True)
-    if "reports.review" not in request.state.permissions:
+    if is_scan2(report.registration_number) and report.file_name:
+        if not _can_delete_uploaded_scan2(report, request):
+            raise HTTPException(403, "Only the uploader can delete an Inspection Report 2 before final owner approval.")
+    elif "reports.review" not in request.state.permissions:
+        if "reports.create" not in request.state.permissions:
+            raise HTTPException(403, "You do not have permission to delete this report.")
         if report.status != STATUS_PENDING:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

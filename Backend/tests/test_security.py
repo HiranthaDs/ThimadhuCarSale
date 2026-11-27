@@ -307,6 +307,53 @@ class SecurityTests(unittest.TestCase):
                                                  content_type=f"multipart/form-data; boundary={boundary}")
             self.assertEqual(status, 201)
             self.assertEqual(result["file_name"], f"{name} Inspection 2")
+    def test_uploaded_report2_can_only_be_deleted_by_uploader_before_owner_check(self):
+        from permissions.service import PermissionService
+
+        uploader = User(email="uploader@example.com", full_name="Uploader", role=UserRole.technician,
+                        is_active=True, hashed_password=self.password_hash)
+        other = User(email="other@example.com", full_name="Other", role=UserRole.ceo,
+                     is_active=True, hashed_password=self.password_hash)
+        self.db.add_all([uploader, other])
+        self.db.commit()
+        PermissionService(self.db).update(uploader.id, ["reports2.view"], self.user)
+        report = InspectionReport(created_by=uploader.id, registration_number="CAY-1234-Inspection Report 2",
+                                  file_name="CAY-1234 Inspection 2", url="r2://reports/uploaded.pdf", status="pending")
+        self.db.add(report)
+        self.db.commit()
+
+        def cookie_for(user):
+            status, _, headers = self.request("/auth/login", {"email": user.email, "password": "Original123!"})
+            self.assertEqual(status, 200)
+            return headers[b"set-cookie"].decode().split(";", 1)[0]
+
+        uploader_cookie = cookie_for(uploader)
+        other_cookie = cookie_for(other)
+        status, pairs, _ = self.request("/reports/copies", method="GET", cookie=uploader_cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(pairs[0]["copy"]["can_delete"])
+        status, pairs, _ = self.request("/reports/copies", method="GET", cookie=other_cookie)
+        self.assertEqual(status, 200)
+        self.assertFalse(pairs[0]["copy"]["can_delete"])
+        self.assertEqual(self.request(f"/reports/{report.id}", method="DELETE", cookie=other_cookie)[0], 403)
+
+        report.role_approvals = ["ceo"]
+        self.db.commit()
+        status, pairs, _ = self.request("/reports/copies", method="GET", cookie=uploader_cookie)
+        self.assertTrue(pairs[0]["copy"]["can_delete"])
+        report.status = "checked"
+        self.db.commit()
+        self.assertEqual(self.request(f"/reports/{report.id}", method="DELETE", cookie=uploader_cookie)[0], 403)
+        status, pairs, _ = self.request("/reports/copies", method="GET", cookie=uploader_cookie)
+        self.assertFalse(pairs[0]["copy"]["can_delete"])
+
+        second = InspectionReport(created_by=uploader.id, registration_number="CAY-5678-Inspection Report 2",
+                                  file_name="CAY-5678 Inspection 2", url="r2://reports/second.pdf", status="pending")
+        self.db.add(second)
+        self.db.commit()
+        with patch("reports.service.delete_report_pdf") as delete_pdf:
+            self.assertEqual(self.request(f"/reports/{second.id}", method="DELETE", cookie=uploader_cookie)[0], 204)
+            delete_pdf.assert_called_once_with("r2://reports/second.pdf")
     def test_list_pagination(self):
         for i in range(3): self.db.add(InspectionReport(registration_number=str(i),url="r2://reports/a.pdf"))
         self.db.commit();repository=ReportRepository(self.db)
