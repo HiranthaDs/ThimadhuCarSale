@@ -12,8 +12,9 @@ from auth.model import User
 from core.database import get_db
 from reports.model import REPORT_STATUSES, STATUS_PENDING, InspectionReportFormSchema
 from reports.schema import InspectionReportDetail, InspectionReportOut, InspectionReportStatusUpdate, InspectionReportUpdate
-from reports.service import ReportService, approval_permission
+from reports.service import LEGACY_COPY_SUFFIX, ReportService, approval_permission
 from reports.repository import ReportRepository
+from permissions.service import PermissionService
 from reports.schema import InspectionReportPair, ReportAttachmentRefs, ReportAttachmentUpload
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -111,12 +112,37 @@ async def upload_report_pdf(
     file: UploadFile = File(...),
     registration_number: str | None = Form(default=None, max_length=60),
     file_name: str | None = Form(default=None, max_length=200),
+    inspection_number: int = Form(default=1),
     vehicle_title: str | None = Form(default=None, max_length=255),
     buyer_name: str | None = Form(default=None, max_length=255),
     form_data: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission("reports.create", "reports.upload")),
+    current_user: User = Depends(require_permission("reports.create", "reports.upload", "reports2.create")),
 ):
+    permissions = PermissionService(db).for_user(current_user)
+    if inspection_number == 2:
+        if "reports2.create" not in permissions:
+            raise HTTPException(403, "Inspection Report 2 create permission is required.")
+        if not file_name or not file_name.strip():
+            raise HTTPException(400, "Choose a name for Inspection Report 2.")
+        if form_data is not None:
+            raise HTTPException(400, "Use the inspection form to create a generated report.")
+        base_name = file_name.strip()
+        if base_name.lower().endswith(" inspection 2"):
+            base_name = base_name[:-len(" inspection 2")].rstrip()
+        if not base_name:
+            raise HTTPException(400, "Enter a registration number before uploading.")
+        file_name = f"{base_name} Inspection 2"
+        registration_number = f"{base_name}-Inspection Report 2"
+        if len(registration_number) > 60:
+            raise HTTPException(400, "Registration number is too long.")
+        repository = ReportRepository(db)
+        if repository.find_by_registration(registration_number) or repository.find_by_registration(f"{base_name}{LEGACY_COPY_SUFFIX}"):
+            raise HTTPException(409, "An Inspection Report 2 already exists for this name.")
+    elif inspection_number != 1:
+        raise HTTPException(400, "Invalid inspection number.")
+    elif not ({"reports.create", "reports.upload"} & permissions):
+        raise HTTPException(403, "Inspection report upload permission is required.")
     if file.content_type != "application/pdf":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are accepted.")
 
@@ -222,7 +248,7 @@ def list_report_pairs(request: Request, q: str = Query(default="", max_length=12
                       copies_only: bool = Query(default=False, description="Only reports with an Inspection Report 2, newest copy first"),
                       db: Session = Depends(get_db), current_user: User = Depends(require_permission("reports2.view"))):
     service = ReportService(db, current_user)
-    return [{"original": _to_out(original, request, service), "copy": _to_out(copy, request, service) if copy else None}
+    return [{"original": _to_out(original, request, service) if original else None, "copy": _to_out(copy, request, service) if copy else None}
             for original, copy in ReportRepository(db).list_with_copies(q, limit, offset, copies_only)]
 
 

@@ -237,7 +237,7 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
           {!showReportForm && !reportData && <InspectionReports key={uploadRevision} token={token} canReview={can("reports.review")} canCheck={userRole === "owner"} />}
         </div>}
         {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}>
-          <InspectionReports2 token={token} canCreate={can("reports2.create")} />
+          <InspectionReports2 token={token} canCreate={can("reports2.create")} canUpload={userRole !== "ceo"} />
         </div>}
         {visitedViews.has("report-form") && <div key={`report-form:${view === "report-form" ? refreshRevision : 0}`} hidden={view !== "report-form"}><ReportFormEditor /></div>}
         {can("clients.form.edit") && visitedViews.has("client-form") && <div key={`client-form:${view === "client-form" ? refreshRevision : 0}`} hidden={view !== "client-form"}><ClientFormEditor token={token} /></div>}

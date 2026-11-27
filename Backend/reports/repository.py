@@ -3,7 +3,7 @@ import uuid
 from core.approvals import approval_entry
 from sqlalchemy import func, or_, select
 from activity.model import ActivityLog
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, aliased, defer
 
 from reports.model import InspectionReport
 
@@ -56,19 +56,28 @@ class ReportRepository:
         suffixes = ("-Inspection Report 2", "-Scan2")
         if copies_only:
             return self._list_copies(q, limit, offset, suffixes)
+        name = func.lower(InspectionReport.registration_number)
+        copy_name = or_(*(name.endswith(suffix.lower()) for suffix in suffixes))
+        original = aliased(InspectionReport)
+        has_original = or_(*(
+            select(original.id).where(
+                func.lower(original.registration_number) == func.substr(name, 1, func.length(name) - len(suffix))
+            ).exists() & name.endswith(suffix.lower())
+            for suffix in suffixes
+        ))
         stmt = select(InspectionReport).options(defer(InspectionReport.form_data)).where(
             InspectionReport.registration_number.is_not(None),
-            ~func.lower(InspectionReport.registration_number).endswith("-scan2"),
-            ~func.lower(InspectionReport.registration_number).endswith("-inspection report 2"),
+            or_(~copy_name, ~has_original),
         )
         if q:
             stmt = stmt.where(or_(*(getattr(InspectionReport, col).ilike(f"%{q.strip()}%") for col in SEARCHABLE_COLUMNS)))
-        originals = list(self.db.scalars(stmt.order_by(InspectionReport.created_at.desc(), InspectionReport.id.desc()).limit(limit).offset(offset)))
+        rows = list(self.db.scalars(stmt.order_by(InspectionReport.created_at.desc(), InspectionReport.id.desc()).limit(limit).offset(offset)))
+        originals = [r for r in rows if not r.registration_number.lower().endswith(tuple(s.lower() for s in suffixes))]
         names = [r.registration_number.lower() + suffix.lower() for r in originals for suffix in suffixes]
         copies = self.db.scalars(select(InspectionReport).options(defer(InspectionReport.form_data)).where(
             func.lower(InspectionReport.registration_number).in_(names))) if names else []
         by_name = {r.registration_number.lower(): r for r in copies}
-        return [(r, by_name.get(r.registration_number.lower() + suffixes[0].lower()) or by_name.get(r.registration_number.lower() + suffixes[1].lower())) for r in originals]
+        return [(r, by_name.get(r.registration_number.lower() + suffixes[0].lower()) or by_name.get(r.registration_number.lower() + suffixes[1].lower())) if r in originals else (None, r) for r in rows]
 
     def _list_copies(self, q, limit, offset, suffixes):
         name = func.lower(InspectionReport.registration_number)
@@ -90,8 +99,7 @@ class ReportRepository:
         originals = self.db.scalars(select(InspectionReport).options(defer(InspectionReport.form_data)).where(
             name.in_(bases))) if bases else []
         by_name = {r.registration_number.lower(): r for r in originals}
-        # A copy whose original was deleted has nothing to pair with.
-        return [(by_name[base(c)], c) for c in copies if base(c) in by_name]
+        return [(by_name.get(base(c)), c) for c in copies]
 
     def find_by_registration(self, registration_number: str) -> InspectionReport | None:
         stmt = select(InspectionReport).where(

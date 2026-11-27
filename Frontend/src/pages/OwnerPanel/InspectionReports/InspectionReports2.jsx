@@ -4,6 +4,7 @@ import { ApproveReportButton, ReportStatusBadge } from "../../TechnicianPanel/co
 import ApprovedBy from "../../../components/ApprovedBy"
 import InspectionForm from "../../TechnicianPanel/components/InspectionForm"
 import InspectionReport from "../../TechnicianPanel/components/InspectionReport"
+import UploadInspectionReport from "../../TechnicianPanel/components/UploadInspectionReport"
 
 // "Inspection Report 2" — Scan 2 of an already-approved inspection.
 //
@@ -29,7 +30,7 @@ function formatDate(value) {
   })
 }
 
-export default function InspectionReports2({ token, canCreate = true }) {
+export default function InspectionReports2({ token, canCreate = true, canUpload = true }) {
   const requestNumber = useRef(0)
   const [page, setPage] = useState(0)
   const [pairs, setPairs] = useState([])
@@ -153,14 +154,14 @@ export default function InspectionReports2({ token, canCreate = true }) {
     return (
       <div className="tp-reports-item-top">
         <div className="tp-reports-item-main">
-          <span className="tp-inspections-name">{scan2.registration_number}</span>
+          <span className="tp-inspections-name">{scan2.file_name || scan2.registration_number}</span>
           <span className="tp-inspections-meta">
             {scan2.technician_name ? `Inspection Report 2 by ${scan2.technician_name}` : "Inspection Report 2"}
           </span>
           <ApprovedBy approvals={scan2.role_approvals} />
         </div>
         <div className="tp-reports-item-side">
-          {canCreate && scan2.editable && (
+          {canCreate && scan2.editable && !scan2.file_name && (
             <button
               type="button"
               className="tp-reports-btn"
@@ -222,6 +223,8 @@ export default function InspectionReports2({ token, canCreate = true }) {
         />
       </div>
 
+      {canCreate && canUpload && <div className="tp-inspection-actions"><UploadInspectionReport token={token} inspectionNumber={2} onUploaded={() => { setPage(0); setView("report2"); loadReports() }} /></div>}
+
       <div className="tp-status-filter">
         {VIEWS.map((opt) => (
           <button
@@ -246,8 +249,8 @@ export default function InspectionReports2({ token, canCreate = true }) {
 
       {!loading && !error && pairs.length > 0 && (
         <ul className="tp-reports-list">
-          {pairs.map(({ original, copy }) => (
-            <li key={original.id} className="tp-reports-item">
+          {pairs.filter(({ original }) => view !== "report1" || original).map(({ original, copy }) => (
+            <li key={original?.id || copy.id} className="tp-reports-item">
               {view === "report2" ? (
                 copy && copyRow(copy)
               ) : view === "report1" ? (
@@ -259,8 +262,8 @@ export default function InspectionReports2({ token, canCreate = true }) {
                 </>
               ) : (
                 <>
-                  {originalRow(original)}
-                  {copy ? copyRow(copy) : createCopyActions(original)}
+                  {original && originalRow(original)}
+                  {copy ? copyRow(copy) : original && createCopyActions(original)}
                 </>
               )}
             </li>

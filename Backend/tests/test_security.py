@@ -254,6 +254,33 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual([(o.registration_number,c.registration_number) for o,c in pairs],
                          [("AAA-1","AAA-1-Inspection Report 2"),("BBB-2","BBB-2-Inspection Report 2")])
         self.assertEqual(len(repository.list_with_copies()),3)
+    def test_uploaded_report2_name_and_standalone_listing(self):
+        cookie = self.login()
+        boundary = "report2-test-boundary"
+        body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"inspection_number\"\r\n\r\n2\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file_name\"\r\n\r\nCAY-1234 Inspection 2\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"report.pdf\"\r\n"
+            f"Content-Type: application/pdf\r\n\r\n"
+        ).encode() + pdf() + f"\r\n--{boundary}--\r\n".encode()
+        with patch("reports.service.upload_report_pdf", return_value="r2://reports/uploaded.pdf"):
+            status, result, _ = self.request("/reports/pdf", cookie=cookie, chunks=[body],
+                                             content_type=f"multipart/form-data; boundary={boundary}")
+        self.assertEqual(status, 201)
+        self.assertEqual(result["file_name"], "CAY-1234 Inspection 2")
+        self.assertEqual(result["registration_number"], "CAY-1234-Inspection Report 2")
+        pairs = ReportRepository(self.db).list_with_copies(copies_only=True)
+        self.assertEqual(len(pairs), 1)
+        self.assertIsNone(pairs[0][0])
+        self.assertEqual(pairs[0][1].id, uuid.UUID(result["id"]))
+        self.assertEqual(len(ReportRepository(self.db).list_with_copies()), 1)
+        status, listed, _ = self.request("/reports/copies", method="GET", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIsNone(listed[0]["original"])
+        self.assertEqual(listed[0]["copy"]["file_name"], "CAY-1234 Inspection 2")
+        status, _, _ = self.request("/reports/pdf", cookie=cookie, chunks=[body],
+                                    content_type=f"multipart/form-data; boundary={boundary}")
+        self.assertEqual(status, 409)
     def test_list_pagination(self):
         for i in range(3): self.db.add(InspectionReport(registration_number=str(i),url="r2://reports/a.pdf"))
         self.db.commit();repository=ReportRepository(self.db)

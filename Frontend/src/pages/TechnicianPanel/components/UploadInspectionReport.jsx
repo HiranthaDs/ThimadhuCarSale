@@ -9,7 +9,9 @@ function UploadIcon() {
   </svg>
 }
 
-export default function UploadInspectionReport({ token, onUploaded }) {
+export default function UploadInspectionReport({ token, onUploaded, inspectionNumber = 1 }) {
+  const isReport2 = inspectionNumber === 2
+  const suffix = " Inspection 2"
   const inputRef = useRef(null)
   const [open, setOpen] = useState(false)
   const [file, setFile] = useState(null)
@@ -50,7 +52,8 @@ export default function UploadInspectionReport({ token, onUploaded }) {
     const pdf = selected.type ? selected : new File([selected], selected.name, { type: "application/pdf" })
     setFile(pdf)
     setPreviewUrl(URL.createObjectURL(pdf))
-    setName(selected.name.replace(/\.pdf$/i, ""))
+    const selectedName = selected.name.replace(/\.pdf$/i, "")
+    setName(isReport2 ? selectedName.replace(/ inspection 2$/i, "") : selectedName)
     setError("")
     setProgress(0)
   }
@@ -58,14 +61,15 @@ export default function UploadInspectionReport({ token, onUploaded }) {
   async function submit(event) {
     event.preventDefault()
     const chosenName = name.trim().replace(/\.pdf$/i, "").trim()
-    if (!chosenName || chosenName.length > 200 || /[\\/:*?"<>|]/.test(chosenName) || [...chosenName].some(char => char.charCodeAt(0) < 32)) {
-      setError("Enter a name of up to 200 characters without /, \\, :, *, ?, quotes, <, >, or |.")
+    const baseName = isReport2 ? chosenName.replace(/ inspection 2$/i, "").trim() : chosenName
+    if (!baseName || baseName.length > (isReport2 ? 40 : 200) || /[\\/:*?"<>|]/.test(baseName) || [...baseName].some(char => char.charCodeAt(0) < 32)) {
+      setError(`Enter a name of up to ${isReport2 ? 40 : 200} characters without /, \\, :, *, ?, quotes, <, >, or |.`)
       return
     }
     setBusy(true)
     setError("")
     try {
-      await uploadReportPdf(token, file, { fileName: chosenName }, setProgress)
+      await uploadReportPdf(token, file, { fileName: isReport2 ? `${baseName}${suffix}` : baseName, inspectionNumber }, setProgress)
       setBusy(false)
       close()
       onUploaded?.()
@@ -77,7 +81,7 @@ export default function UploadInspectionReport({ token, onUploaded }) {
 
   return <>
     <button type="button" className="tp-inspection-btn tp-inspection-btn-upload" onClick={() => setOpen(true)}>
-      Upload Inspection Reports
+      {isReport2 ? "Upload Inspection Report 2" : "Upload Inspection Reports"}
     </button>
     {open && createPortal(
       <div className="tp-upload-modal-backdrop" onMouseDown={(event) => { if (!busy && event.target === event.currentTarget) close() }}>
@@ -85,7 +89,7 @@ export default function UploadInspectionReport({ token, onUploaded }) {
           <div className="tp-upload-modal-header">
             <span className="tp-upload-modal-icon"><UploadIcon /></span>
             <div>
-              <h2 id="tp-upload-modal-title">Upload inspection report</h2>
+              <h2 id="tp-upload-modal-title">Upload inspection report{isReport2 ? " 2" : ""}</h2>
               <p>Select a PDF, preview it, and choose its saved name.</p>
             </div>
             <button type="button" className="tp-upload-modal-close" aria-label="Close upload dialog" disabled={busy} onClick={close}>×</button>
@@ -108,10 +112,10 @@ export default function UploadInspectionReport({ token, onUploaded }) {
                 <div><strong>{file.name}</strong><span>{(file.size / 1024 / 1024).toFixed(2)} MB</span></div>
                 <button type="button" aria-label="Remove selected PDF" disabled={busy} onClick={() => { setFile(null); setPreviewUrl(""); setError("") }}>×</button>
               </div>
-              <label htmlFor="inspection-upload-name">Save as</label>
+              <label htmlFor="inspection-upload-name">{isReport2 ? "Registration number" : "Save as"}</label>
               <div className="tp-upload-report-name-row">
-                <input id="inspection-upload-name" type="text" value={name} onChange={(event) => setName(event.target.value)} maxLength={204} disabled={busy} autoFocus />
-                <span>.pdf</span>
+                <input id="inspection-upload-name" type="text" value={name} onChange={(event) => setName(event.target.value)} maxLength={isReport2 ? 40 : 204} disabled={busy} autoFocus />
+                <span>{isReport2 ? `${suffix}.pdf` : ".pdf"}</span>
               </div>
               <div className="tp-upload-preview-heading">PDF preview <span>Review the document before saving</span></div>
               {previewUrl && <iframe className="tp-upload-preview" title="Selected inspection report PDF preview" src={previewUrl} />}

@@ -52,7 +52,7 @@ class InspectionReportStatusUpdate(BaseModel):
 
 
 class InspectionReportPair(BaseModel):
-    original: InspectionReportOut
+    original: InspectionReportOut | None
     copy_report: InspectionReportOut | None = Field(default=None, alias="copy")
 
 
