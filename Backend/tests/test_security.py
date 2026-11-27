@@ -281,6 +281,32 @@ class SecurityTests(unittest.TestCase):
         status, _, _ = self.request("/reports/pdf", cookie=cookie, chunks=[body],
                                     content_type=f"multipart/form-data; boundary={boundary}")
         self.assertEqual(status, 409)
+    def test_report2_view_access_can_upload_pdf(self):
+        from permissions.service import PermissionService
+
+        technician = User(email="view-only@example.com", full_name="View Only", role=UserRole.technician,
+                          is_active=True, hashed_password=self.password_hash)
+        ceo = User(email="ceo-report2@example.com", full_name="CEO", role=UserRole.ceo,
+                   is_active=True, hashed_password=self.password_hash)
+        self.db.add_all([technician, ceo])
+        self.db.commit()
+        PermissionService(self.db).update(technician.id, ["reports2.view"], self.user)
+        boundary = "report2-access-test"
+        for actor, name in ((technician, "VIEW-123"), (ceo, "CEO-456")):
+            login_status, _, headers = self.request("/auth/login", {"email": actor.email, "password": "Original123!"})
+            self.assertEqual(login_status, 200)
+            cookie = headers[b"set-cookie"].decode().split(";", 1)[0]
+            body = (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"inspection_number\"\r\n\r\n2\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"file_name\"\r\n\r\n{name}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"report.pdf\"\r\n"
+                f"Content-Type: application/pdf\r\n\r\n"
+            ).encode() + pdf() + f"\r\n--{boundary}--\r\n".encode()
+            with patch("reports.service.upload_report_pdf", return_value="r2://reports/uploaded.pdf"):
+                status, result, _ = self.request("/reports/pdf", cookie=cookie, chunks=[body],
+                                                 content_type=f"multipart/form-data; boundary={boundary}")
+            self.assertEqual(status, 201)
+            self.assertEqual(result["file_name"], f"{name} Inspection 2")
     def test_list_pagination(self):
         for i in range(3): self.db.add(InspectionReport(registration_number=str(i),url="r2://reports/a.pdf"))
         self.db.commit();repository=ReportRepository(self.db)

@@ -223,7 +223,7 @@ export default function InspectionReports2({ token, canCreate = true, canUpload 
         />
       </div>
 
-      {canCreate && canUpload && <div className="tp-inspection-actions"><UploadInspectionReport token={token} inspectionNumber={2} onUploaded={() => { setPage(0); setView("report2"); loadReports() }} /></div>}
+      {canUpload && <div className="tp-inspection-actions"><UploadInspectionReport token={token} inspectionNumber={2} onUploaded={() => { setPage(0); setView("report2"); loadReports() }} /></div>}
 
       <div className="tp-status-filter">
         {VIEWS.map((opt) => (

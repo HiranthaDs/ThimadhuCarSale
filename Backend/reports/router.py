@@ -117,12 +117,12 @@ async def upload_report_pdf(
     buyer_name: str | None = Form(default=None, max_length=255),
     form_data: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission("reports.create", "reports.upload", "reports2.create")),
+    current_user: User = Depends(require_permission("reports.create", "reports.upload", "reports2.view")),
 ):
     permissions = PermissionService(db).for_user(current_user)
     if inspection_number == 2:
-        if "reports2.create" not in permissions:
-            raise HTTPException(403, "Inspection Report 2 create permission is required.")
+        if "reports2.view" not in permissions:
+            raise HTTPException(403, "Inspection Report 2 access is required.")
         if not file_name or not file_name.strip():
             raise HTTPException(400, "Choose a name for Inspection Report 2.")
         if form_data is not None:
@@ -147,7 +147,7 @@ async def upload_report_pdf(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are accepted.")
 
     parsed_form_data = await _parse_form_data(form_data)
-    if current_user.role.value == "ceo" and parsed_form_data is None:
+    if current_user.role.value == "ceo" and inspection_number == 1 and parsed_form_data is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CEO access does not include PDF uploads.")
     if current_user.role.value == "admin" and (parsed_form_data is not None or not file_name):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admins must choose a name for a PDF upload.")

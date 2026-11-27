@@ -171,7 +171,7 @@ export default function StaffPanel({ role, permissions = [], username, token, on
             )}
         </div>}
 
-        {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}><InspectionReports2 token={token} canCreate={can("reports2.create")} canUpload={role !== "ceo"} /></div>}
+        {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}><InspectionReports2 token={token} canCreate={can("reports2.create")} canUpload={can("reports2.view")} /></div>}
         {visitedViews.has("report-form") && <div key={`report-form:${view === "report-form" ? refreshRevision : 0}`} hidden={view !== "report-form"}><ReportFormEditor /></div>}
         {can("clients.form.edit") && visitedViews.has("client-form") && <div key={`client-form:${view === "client-form" ? refreshRevision : 0}`} hidden={view !== "client-form"}><ClientFormEditor token={token} /></div>}
 
