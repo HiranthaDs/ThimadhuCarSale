@@ -24,7 +24,7 @@ import "../OwnerPanel/Dashboard/Greeting.css"
 
 // The panel for admins, accountants and technicians. Which sections and
 // actions appear comes from the permissions the owner set in Customize.
-export default function StaffPanel({ role, permissions = [], username, token, onLogout, onNameChanged }) {
+export default function StaffPanel({ role, permissions = [], username, draftOwner, token, onLogout, onNameChanged }) {
   const effectivePermissions = role === "admin" ? [...new Set([...permissions, "reports.view", "reports.upload"])] : permissions
   const can = (key) => effectivePermissions.includes(key)
   const navItems = navItemsFor(role, effectivePermissions)
@@ -161,6 +161,8 @@ export default function StaffPanel({ role, permissions = [], username, token, on
             </div>
             {showForm ? (
               <InspectionForm
+                draftOwner={draftOwner}
+                draftId={editingReportId ? `report:${editingReportId}` : "new"}
                 active={view === "inspections"}
                 onClose={closeForm}
                 onSubmit={handleSubmit}
@@ -171,11 +173,11 @@ export default function StaffPanel({ role, permissions = [], username, token, on
             )}
         </div>}
 
-        {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}><InspectionReports2 token={token} canCreate={can("reports2.create")} canUpload={can("reports2.view")} /></div>}
+        {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}><InspectionReports2 token={token} draftOwner={draftOwner} canCreate={can("reports2.create")} canUpload={can("reports2.view")} /></div>}
         {visitedViews.has("report-form") && <div key={`report-form:${view === "report-form" ? refreshRevision : 0}`} hidden={view !== "report-form"}><ReportFormEditor /></div>}
         {can("clients.form.edit") && visitedViews.has("client-form") && <div key={`client-form:${view === "client-form" ? refreshRevision : 0}`} hidden={view !== "client-form"}><ClientFormEditor token={token} /></div>}
 
-        {visitedViews.has("clients") && <div key={`clients:${view === "clients" ? refreshRevision : 0}`} hidden={view !== "clients"}><ClientProfiles token={token} role={role} can={can} /></div>}
+        {visitedViews.has("clients") && <div key={`clients:${view === "clients" ? refreshRevision : 0}`} hidden={view !== "clients"}><ClientProfiles token={token} role={role} draftOwner={draftOwner} can={can} /></div>}
 
         {visitedViews.has("approvals") && <div key={`approvals:${view === "approvals" ? refreshRevision : 0}`} hidden={view !== "approvals"}>
           <ClientProfiles
@@ -201,6 +203,7 @@ export default function StaffPanel({ role, permissions = [], username, token, on
           vehicleTitle={vehicleTitle}
           token={token}
           reportId={editingReportId}
+          draftOwner={draftOwner}
           onClose={() => {
             setReportData(null)
             setEditingReportId(null)

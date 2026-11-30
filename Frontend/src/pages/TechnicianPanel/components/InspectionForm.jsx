@@ -7,6 +7,7 @@ import { compressImage, fileToDataUrl, prepareUpload } from "../../../utils/imag
 import carDiagram from "../../../assets/car-diagram.png"
 import { MAX_PHOTOS_PER_FIELD, SECTIONS, STATUS_OPTIONS, buildInitialData, isFieldVisible, toPhotoList, withDefaults } from "./inspectionSchema"
 import { getReportFormSchema } from "../../../api/reports"
+import { clearLocalDraft, readLocalDraft, saveLocalDraft } from "../../../components/localDraft"
 
 function MultiPhotoField({ field, value, onChange }) {
   const { key, label } = field
@@ -648,14 +649,70 @@ function Field({ field, value, onChange, reasonValue, onReasonChange, marksValue
   )
 }
 
-export default function InspectionForm({ onClose, onSubmit, initialData, active = true }) {
+export default function InspectionForm({ onClose, onSubmit, initialData, active = true, draftOwner, draftId = "new" }) {
   const savedSchema = initialData?._schema
   const [sections, setSections] = useState(savedSchema || SECTIONS)
   const [schemaLoaded, setSchemaLoaded] = useState(Boolean(savedSchema))
   const [data, setData] = useState(() => withDefaults(initialData, savedSchema || SECTIONS))
   const [dirty, setDirty] = useState(false)
+  const [draftReady, setDraftReady] = useState(!draftOwner)
+  const [restored, setRestored] = useState(false)
+  const [draftError, setDraftError] = useState("")
+  const restoredRef = useRef(false)
+  const latestRef = useRef(null)
+  const draftKey = draftOwner ? `${draftOwner}:inspection:${draftId}` : null
   const formId = useId()
   useUnsavedChanges(dirty, "inspection report")
+
+  useEffect(() => {
+    if (!draftKey) return
+    let mounted = true
+    readLocalDraft(draftKey).then((draft) => {
+      if (!mounted || !draft?.data) return
+      restoredRef.current = true
+      const draftSections = draft.sections || savedSchema || SECTIONS
+      setSections(draftSections)
+      setData(withDefaults(draft.data, draftSections))
+      setSchemaLoaded(true)
+      setDirty(true)
+      setRestored(true)
+    }).catch(() => {
+      if (mounted) setDraftError("Draft recovery is unavailable on this device.")
+    }).finally(() => { if (mounted) setDraftReady(true) })
+    return () => { mounted = false }
+  }, [draftKey, savedSchema])
+
+  useEffect(() => { latestRef.current = { data, sections, dirty, draftReady } }, [data, sections, dirty, draftReady])
+  useEffect(() => {
+    if (!draftKey || !draftReady || !dirty) return
+    const timer = window.setTimeout(() => {
+      saveLocalDraft(draftKey, { data, sections, savedAt: Date.now() })
+        .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until you generate the report."))
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [draftKey, draftReady, dirty, data, sections])
+
+  useEffect(() => {
+    if (!draftKey) return
+    const saveNow = () => {
+      const latest = latestRef.current
+      if (latest?.draftReady && latest.dirty) {
+        saveLocalDraft(draftKey, { data: latest.data, sections: latest.sections, savedAt: Date.now() }).catch(() => {})
+      }
+    }
+    const discard = () => {
+      if (latestRef.current) latestRef.current.dirty = false
+      clearLocalDraft(draftKey).catch(() => {})
+    }
+    document.addEventListener("visibilitychange", saveNow)
+    window.addEventListener("pagehide", saveNow)
+    window.addEventListener("thimadu:discard-unsaved", discard)
+    return () => {
+      document.removeEventListener("visibilitychange", saveNow)
+      window.removeEventListener("pagehide", saveNow)
+      window.removeEventListener("thimadu:discard-unsaved", discard)
+    }
+  }, [draftKey])
 
   useEffect(() => {
     if (savedSchema || !active) return
@@ -665,8 +722,10 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
         const { sections: configured } = await getReportFormSchema()
         if (!mounted) return
         const next = configured || SECTIONS
-        setSections(next)
-        setData((current) => withDefaults(current, next))
+        if (!restoredRef.current) {
+          setSections(next)
+          setData((current) => withDefaults(current, next))
+        }
       } catch {
         if (mounted) setSections(SECTIONS)
       } finally {
@@ -694,10 +753,16 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
     if (!(await confirmDiscard())) return
     setData({ ...buildInitialData(sections), scanNumber: data.scanNumber })
     setDirty(false)
+    setRestored(false)
   }
 
   function handleSubmit(e) {
     e.preventDefault()
+    if (!draftReady) return
+    if (latestRef.current) latestRef.current.dirty = false
+    if (draftKey && dirty) {
+      saveLocalDraft(draftKey, { data, sections, savedAt: Date.now() }).catch(() => {})
+    }
     onSubmit?.({ ...data, _schema: sections })
   }
 
@@ -708,7 +773,7 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
           {data.scanNumber === 2 ? " — Inspection Report 2" : ""}</div>
         <div className="tp-form-head-actions">
           {/* Same as the button at the bottom, so a long form needn't be scrolled to the end. */}
-          <button type="submit" form={formId} className="tp-form-btn tp-form-btn-primary tp-form-head-submit">
+          <button type="submit" form={formId} disabled={!draftReady} className="tp-form-btn tp-form-btn-primary tp-form-head-submit">
             Generate Report
           </button>
           <button type="button" className="tp-form-close" onClick={handleClose} aria-label="Close">
@@ -718,7 +783,9 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
       </div>
 
       <form id={formId} onSubmit={handleSubmit}>
-        {!schemaLoaded ? <p className="tp-muted">Loading inspection form…</p> : sections.map((section) => (
+        {restored && <p className="tp-muted" role="status">Recovered your unfinished inspection from this device.</p>}
+        {draftError && <p className="tp-form-error" role="alert">{draftError}</p>}
+        {!schemaLoaded || !draftReady ? <p className="tp-muted">Loading inspection form…</p> : sections.map((section) => (
           <div className="tp-form-section" key={section.title}>
             <div className="tp-form-section-title">{section.title}</div>
             <div className="tp-form-grid">
@@ -741,7 +808,7 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
           <button type="button" className="tp-form-btn tp-form-btn-secondary" onClick={handleReset}>
             Reset
           </button>
-          <button type="submit" className="tp-form-btn tp-form-btn-primary">
+          <button type="submit" disabled={!draftReady} className="tp-form-btn tp-form-btn-primary">
             Generate Report
           </button>
         </div>

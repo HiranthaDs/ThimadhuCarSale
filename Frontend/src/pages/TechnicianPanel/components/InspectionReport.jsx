@@ -4,6 +4,7 @@ import { replaceReportPdf, reportViewUrl, uploadReportPdf } from "../../../api/r
 import { renderReportPdf } from "./renderReportPdf"
 import reportLogo from "../../../assets/logo-light.png"
 import { formatNumber } from "../../../utils/numberFormat"
+import { clearLocalDraft } from "../../../components/localDraft"
 
 function FieldValue({ field, value }) {
   if (field.type === "signature") {
@@ -44,7 +45,7 @@ function FieldValue({ field, value }) {
   return <span className="ir-text-value">{grouped ? formatNumber(value, field.key === "marketPriceValuation" && /^\d+(?:\.\d+)?$/.test(String(value).replaceAll(",", "")) ? 2 : null) : value}</span>
 }
 
-export default function InspectionReport({ data, vehicleTitle, token, reportId, onClose, onPrint, onSaved }) {
+export default function InspectionReport({ data, vehicleTitle, token, reportId, draftOwner, onClose, onPrint, onSaved }) {
   const sections = data?._schema || SECTIONS
   const pageRef = useRef(null)
   const autoSaveStarted = useRef(false)
@@ -141,6 +142,7 @@ export default function InspectionReport({ data, vehicleTitle, token, reportId, 
         ? await replaceReportPdf(token, reportId, file, meta, onUploadProgress)
         : await uploadReportPdf(token, file, meta, onUploadProgress)
       setUploadedUrl(reportViewUrl(result.id))
+      if (draftOwner) clearLocalDraft(`${draftOwner}:inspection:${reportId ? `report:${reportId}` : "new"}`).catch(() => {})
       onSaved?.(result)
     } catch (err) {
       setUploadError(err.message || "Failed to upload PDF.")

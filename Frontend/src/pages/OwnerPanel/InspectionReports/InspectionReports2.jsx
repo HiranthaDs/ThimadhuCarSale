@@ -31,7 +31,7 @@ function formatDate(value) {
   })
 }
 
-export default function InspectionReports2({ token, canCreate = true, canUpload = true }) {
+export default function InspectionReports2({ token, draftOwner, canCreate = true, canUpload = true }) {
   const requestNumber = useRef(0)
   const [page, setPage] = useState(0)
   const [pairs, setPairs] = useState([])
@@ -124,7 +124,7 @@ export default function InspectionReports2({ token, canCreate = true, canUpload 
   }
 
   if (editingId && formData && !reportData) {
-    return <InspectionForm initialData={formData} onClose={closeEditor} onSubmit={setReportData} />
+    return <InspectionForm initialData={formData} draftOwner={draftOwner} draftId={`report:${editingId}`} onClose={closeEditor} onSubmit={setReportData} />
   }
 
   if (editingId && reportData) {
@@ -135,6 +135,7 @@ export default function InspectionReports2({ token, canCreate = true, canUpload 
         vehicleTitle={vehicleTitle}
         token={token}
         reportId={editingId}
+        draftOwner={draftOwner}
         onSaved={loadReports}
         onClose={() => {
           // Same as Scan 1: once generated, go back to the Inspection Report 2 list, not the form.

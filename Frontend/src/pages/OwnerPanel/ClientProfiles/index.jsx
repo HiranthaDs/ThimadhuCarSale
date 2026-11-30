@@ -34,7 +34,7 @@ function departmentPeople(p) {
 const allowAll = () => true
 
 // awaitingMe: the Profile Approvals view — only profiles waiting for this user's approval.
-export default function ClientProfiles({ token, role, can = allowAll, awaitingMe = false, title = "Client Profiles", emptyLabel }) {
+export default function ClientProfiles({ token, role, draftOwner, can = allowAll, awaitingMe = false, title = "Client Profiles", emptyLabel }) {
   const requestNumber = useRef(0)
   const [page, setPage] = useState(0)
   const [profiles, setProfiles] = useState([])
@@ -174,7 +174,7 @@ export default function ClientProfiles({ token, role, can = allowAll, awaitingMe
 
       {showForm && (
         <div className="cp-form-overlay" style={{ "--cp-header-bottom": `${headerBottom}px` }}>
-          <ClientProfileForm token={token} onClose={() => setShowForm(false)} onCreated={handleCreated} />
+          <ClientProfileForm token={token} draftOwner={draftOwner} onClose={() => setShowForm(false)} onCreated={handleCreated} />
         </div>
       )}
 

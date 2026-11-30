@@ -26,7 +26,7 @@ import "./Dashboard/Greeting.css"
 const initialForm = { email: "", fullName: "", password: "", role: "technician" }
 
 // Used by the owner (full access) and the CEO (only what the owner allowed in Customize).
-export default function OwnerPanel({ role: userRole = "owner", permissions = [], username, token, onLogout, onNameChanged }) {
+export default function OwnerPanel({ role: userRole = "owner", permissions = [], username, draftOwner, token, onLogout, onNameChanged }) {
   const can = (key) => userRole === "owner" || permissions.includes(key)
   const navItems = navItemsFor(userRole, permissions)
   const allowedViews = navItems.map((item) => item.view)
@@ -205,7 +205,7 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
         <RefreshPageButton onRefresh={refreshPage} showInstall={view === "dashboard"} />
 
         {visitedViews.has("clients") && <div key={`clients:${view === "clients" ? refreshRevision : 0}`} hidden={view !== "clients"}>
-          <ClientProfiles token={token} role={userRole} can={can} />
+          <ClientProfiles token={token} role={userRole} draftOwner={draftOwner} can={can} />
         </div>}
         {visitedViews.has("approvals") && <div key={`approvals:${view === "approvals" ? refreshRevision : 0}`} hidden={view !== "approvals"}>
           <ClientProfiles
@@ -233,11 +233,11 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
           )}
           {userRole !== "ceo" && (can("reports.upload") || can("reports.create")) && <UploadInspectionReport token={token} onUploaded={() => setUploadRevision(value => value + 1)} />}
           </div>
-          {showReportForm && <InspectionForm active={view === "reports"} onClose={closeReportForm} onSubmit={handleReportSubmit} />}
-          {!showReportForm && !reportData && <InspectionReports key={uploadRevision} token={token} canReview={can("reports.review")} canCheck={userRole === "owner"} />}
+          {showReportForm && <InspectionForm active={view === "reports"} draftOwner={draftOwner} onClose={closeReportForm} onSubmit={handleReportSubmit} />}
+          {!showReportForm && !reportData && <InspectionReports key={uploadRevision} token={token} draftOwner={draftOwner} canReview={can("reports.review")} canCheck={userRole === "owner"} />}
         </div>}
         {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}>
-          <InspectionReports2 token={token} canCreate={can("reports2.create")} canUpload={can("reports2.view")} />
+          <InspectionReports2 token={token} draftOwner={draftOwner} canCreate={can("reports2.create")} canUpload={can("reports2.view")} />
         </div>}
         {visitedViews.has("report-form") && <div key={`report-form:${view === "report-form" ? refreshRevision : 0}`} hidden={view !== "report-form"}><ReportFormEditor /></div>}
         {can("clients.form.edit") && visitedViews.has("client-form") && <div key={`client-form:${view === "client-form" ? refreshRevision : 0}`} hidden={view !== "client-form"}><ClientFormEditor token={token} /></div>}
@@ -336,6 +336,7 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
           vehicleTitle={reportVehicleTitle}
           token={token}
           reportId={null}
+          draftOwner={draftOwner}
           onClose={() => setReportData(null)}
           onPrint={() => window.print()}
         />

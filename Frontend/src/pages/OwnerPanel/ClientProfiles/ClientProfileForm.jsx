@@ -9,6 +9,7 @@ import { compressImage, prepareUpload } from "../../../utils/image"
 import DatePicker from "../../../components/DatePicker"
 import GroupedNumberInput from "../../../components/GroupedNumberInput"
 import { builtinKey, builtinType, builtinOptions, defaultBuiltinType, BUILTIN_FIELDS } from "./clientProfileBuiltins"
+import { clearLocalDraft, readLocalDraft, saveLocalDraft } from "../../../components/localDraft"
 
 const BuiltinLabelsContext = createContext({ tab: "", labels: {}, hidden: [], fieldTypes: {} })
 
@@ -544,11 +545,17 @@ function DocumentPicker({ prefix, form, set, renderBuiltin }) {
   )
 }
 
-export default function ClientProfileForm({ token, profile, readOnly = false, onClose, onCreated, onUpdated }) {
+export default function ClientProfileForm({ token, profile, draftOwner, readOnly = false, onClose, onCreated, onUpdated }) {
   const isEdit = Boolean(profile)
   const [activeTab, setActiveTab] = useState("client_details")
   const [form, setForm] = useState(() => (isEdit ? mapProfileToForm(profile) : initialFormState))
   const [dirty, setDirty] = useState(false)
+  const [draftReady, setDraftReady] = useState(!draftOwner || isEdit || readOnly)
+  const [draftRestored, setDraftRestored] = useState(false)
+  const [draftError, setDraftError] = useState("")
+  const restoredRef = useRef(false)
+  const latestRef = useRef(null)
+  const draftKey = draftOwner && !isEdit && !readOnly ? `${draftOwner}:client-profile:new` : null
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
   const [customFields, setCustomFields] = useState((profile?.custom_field_schema || []).filter((field) => field.key?.startsWith("custom_")))
@@ -558,6 +565,54 @@ export default function ClientProfileForm({ token, profile, readOnly = false, on
   const [schemaError, setSchemaError] = useState("")
   const [schemaLoading, setSchemaLoading] = useState(true)
   useUnsavedChanges(dirty && !readOnly, "client profile")
+
+  useEffect(() => {
+    if (!draftKey) return
+    let active = true
+    readLocalDraft(draftKey).then((draft) => {
+      if (!active || !draft?.form) return
+      restoredRef.current = true
+      setForm({ ...initialFormState, ...draft.form })
+      if (TABS.some((tab) => tab.key === draft.activeTab)) setActiveTab(draft.activeTab)
+      setDirty(true)
+      setDraftRestored(true)
+    }).catch(() => {
+      if (active) setDraftError("Draft recovery is unavailable on this device.")
+    }).finally(() => { if (active) setDraftReady(true) })
+    return () => { active = false }
+  }, [draftKey])
+
+  useEffect(() => { latestRef.current = { form, activeTab, dirty, draftReady } }, [form, activeTab, dirty, draftReady])
+  useEffect(() => {
+    if (!draftKey || !draftReady || !dirty) return
+    const timer = window.setTimeout(() => {
+      saveLocalDraft(draftKey, { form, activeTab, savedAt: Date.now() })
+        .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until the profile is saved."))
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [draftKey, draftReady, dirty, form, activeTab])
+
+  useEffect(() => {
+    if (!draftKey) return
+    const saveNow = () => {
+      const latest = latestRef.current
+      if (latest?.draftReady && latest.dirty) {
+        saveLocalDraft(draftKey, { form: latest.form, activeTab: latest.activeTab, savedAt: Date.now() }).catch(() => {})
+      }
+    }
+    const discard = () => {
+      if (latestRef.current) latestRef.current.dirty = false
+      clearLocalDraft(draftKey).catch(() => {})
+    }
+    document.addEventListener("visibilitychange", saveNow)
+    window.addEventListener("pagehide", saveNow)
+    window.addEventListener("thimadu:discard-unsaved", discard)
+    return () => {
+      document.removeEventListener("visibilitychange", saveNow)
+      window.removeEventListener("pagehide", saveNow)
+      window.removeEventListener("thimadu:discard-unsaved", discard)
+    }
+  }, [draftKey])
 
   useEffect(() => {
     let active = true
@@ -573,7 +628,7 @@ export default function ClientProfileForm({ token, profile, readOnly = false, on
         setBuiltinLabels(data.labels || {})
         setBuiltinHidden(data.hidden_fields || [])
         setBuiltinFieldTypes(data.field_types || {})
-        if (!isEdit && (data.hidden_fields || []).includes(builtinKey("client_details", "Local Client"))) {
+        if (!isEdit && !restoredRef.current && (data.hidden_fields || []).includes(builtinKey("client_details", "Local Client"))) {
           setForm((previous) => ({ ...previous, has_local_client: false }))
         }
         setSchemaError("")
@@ -661,7 +716,7 @@ export default function ClientProfileForm({ token, profile, readOnly = false, on
 
   async function handleSubmit(e) {
     e.preventDefault()
-    if (schemaLoading || schemaError) return
+    if (!draftReady || schemaLoading || schemaError) return
     setError("")
 
     const validationError = validateClientTypes(form)
@@ -686,6 +741,11 @@ export default function ClientProfileForm({ token, profile, readOnly = false, on
         onUpdated?.(updated)
       } else {
         const created = await createClientProfile(token, payload)
+        if (draftKey) {
+          if (latestRef.current) latestRef.current.dirty = false
+          setDirty(false)
+          clearLocalDraft(draftKey).catch(() => {})
+        }
         onCreated?.(created)
       }
     } catch (err) {
@@ -721,7 +781,9 @@ export default function ClientProfileForm({ token, profile, readOnly = false, on
 
       <BuiltinLabelsContext.Provider value={{ tab: activeTab, labels: builtinLabels, hidden: isEdit ? [] : builtinHidden, fieldTypes: isEdit ? {} : builtinFieldTypes }}>
       <form onSubmit={handleSubmit} className="tp-inspection-form">
-        <fieldset disabled={readOnly} className="cp-fieldset">
+        {draftRestored && <p className="tp-muted" role="status">Recovered your unfinished client profile from this device.</p>}
+        {draftError && <p className="tp-form-error" role="alert">{draftError}</p>}
+        <fieldset disabled={readOnly || !draftReady} className="cp-fieldset">
         {activeTab === "client_details" && (
           <div className="tp-form-section">
             {isVisible("Local Client") && <label className="cp-radio-option cp-client-toggle">
@@ -1044,7 +1106,7 @@ export default function ClientProfileForm({ token, profile, readOnly = false, on
             {readOnly ? "Close" : "Cancel"}
           </button>
           {!readOnly && (
-            <button type="submit" className="tp-form-btn tp-form-btn-primary" disabled={submitting || schemaLoading || Boolean(schemaError)}>
+            <button type="submit" className="tp-form-btn tp-form-btn-primary" disabled={submitting || !draftReady || schemaLoading || Boolean(schemaError)}>
               {submitting ? "Saving…" : isEdit ? "Save Changes" : "Save Client Profile"}
             </button>
           )}

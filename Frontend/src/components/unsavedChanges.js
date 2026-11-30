@@ -38,7 +38,7 @@ export async function confirmDiscard() {
     cancelLabel: "Keep editing",
     danger: true,
   })
-  if (discard) { dirtyForms.clear(); notifyDirtyForms() }
+  if (discard) { window.dispatchEvent(new Event("thimadu:discard-unsaved")); dirtyForms.clear(); notifyDirtyForms() }
   return discard
 }
 
@@ -52,7 +52,7 @@ export async function confirmCloseForm(label) {
     cancelLabel: "Keep editing",
     danger: unsaved,
   })
-  if (close) { dirtyForms.clear(); notifyDirtyForms() }
+  if (close) { window.dispatchEvent(new Event("thimadu:discard-unsaved")); dirtyForms.clear(); notifyDirtyForms() }
   return close
 }
 
@@ -68,6 +68,6 @@ export async function confirmLogout() {
     cancelLabel: "Cancel",
     danger: unsaved,
   })
-  if (logout) { dirtyForms.clear(); notifyDirtyForms() }
+  if (logout) { window.dispatchEvent(new Event("thimadu:discard-unsaved")); dirtyForms.clear(); notifyDirtyForms() }
   return logout
 }

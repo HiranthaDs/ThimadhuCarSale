@@ -9,7 +9,7 @@ import InspectionReport from "../../TechnicianPanel/components/InspectionReport"
 
 // canReview: may edit, send back for modifications, and delete any report.
 // canCheck: may give the final "Mark Checked" — the owner only.
-export default function InspectionReports({ token, canReview = true, canCheck = true }) {
+export default function InspectionReports({ token, draftOwner, canReview = true, canCheck = true }) {
   const requestNumber = useRef(0)
   const [page, setPage] = useState(0)
   const [reports, setReports] = useState([])
@@ -158,7 +158,7 @@ export default function InspectionReports({ token, canReview = true, canCheck = 
   }
 
   if (fullEditId && formData && !reportData) {
-    return <InspectionForm initialData={formData} onClose={closeFullEdit} onSubmit={setReportData} />
+    return <InspectionForm initialData={formData} draftOwner={draftOwner} draftId={`report:${fullEditId}`} onClose={closeFullEdit} onSubmit={setReportData} />
   }
 
   if (fullEditId && reportData) {
@@ -169,6 +169,7 @@ export default function InspectionReports({ token, canReview = true, canCheck = 
         vehicleTitle={vehicleTitle}
         token={token}
         reportId={fullEditId}
+        draftOwner={draftOwner}
         onSaved={loadReports}
         onClose={() => {
           closeFullEdit()
