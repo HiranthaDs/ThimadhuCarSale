@@ -15,6 +15,8 @@ import InspectionReports2 from "./InspectionReports/InspectionReports2"
 import InspectionForm from "../TechnicianPanel/components/InspectionForm"
 import InspectionReport from "../TechnicianPanel/components/InspectionReport"
 import UploadInspectionReport from "../TechnicianPanel/components/UploadInspectionReport"
+import InProgressInspections from "../TechnicianPanel/components/InProgressInspections"
+import { getReport } from "../../api/reports"
 import Settings from "../TechnicianPanel/components/Settings"
 import "../TechnicianPanel/TechnicianPanel.css"
 import "./ClientProfiles/ClientProfiles.css"
@@ -86,6 +88,11 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
   const [showReportForm, setShowReportForm] = useState(false)
   const [reportData, setReportData] = useState(null)
   const [uploadRevision, setUploadRevision] = useState(0)
+  const [inProgressOpen, setInProgressOpen] = useState(false)
+  const [activeDraftId, setActiveDraftId] = useState("new")
+  const [editingReportId, setEditingReportId] = useState(null)
+  const [editingData, setEditingData] = useState(null)
+  const [inspectionError, setInspectionError] = useState("")
 
   function handleReportSubmit(data) {
     setReportData(data)
@@ -96,6 +103,24 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
     if (!(await confirmDiscard())) return
     setShowReportForm(false)
     setReportData(null)
+    setEditingReportId(null)
+    setEditingData(null)
+  }
+
+  async function resumeInspection(item) {
+    if (!(await confirmDiscard())) return
+    setInspectionError("")
+    try {
+      const detail = item.reportId ? await getReport(token, item.reportId) : null
+      setEditingReportId(item.reportId)
+      setEditingData(detail?.form_data || null)
+      setActiveDraftId(item.key.slice(`${draftOwner}:inspection:`.length))
+      setReportData(null)
+      setInProgressOpen(false)
+      setShowReportForm(true)
+    } catch (err) {
+      setInspectionError(err.message || "Could not open this inspection for editing.")
+    }
   }
 
   const reportVehicleTitle = reportData
@@ -218,6 +243,7 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
           />
         </div>}
         {visitedViews.has("reports") && <div key={`reports:${view === "reports" ? refreshRevision : 0}`} hidden={view !== "reports"}>
+          {inspectionError && <p className="tp-form-error" role="alert">{inspectionError}</p>}
           <div className="tp-inspection-actions">
           {can("reports.create") && (
             <button
@@ -225,16 +251,22 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
               className="tp-inspection-btn"
               onClick={() => {
                 if (showReportForm) closeReportForm()
-                else { setReportData(null); setShowReportForm(true) }
+                else { setReportData(null); setEditingReportId(null); setEditingData(null); setActiveDraftId("new"); setInProgressOpen(false); setShowReportForm(true) }
               }}
             >
               {showReportForm ? "Close Inspection Report" : "+ Inspection Report"}
             </button>
           )}
           {userRole !== "ceo" && (can("reports.upload") || can("reports.create")) && <UploadInspectionReport token={token} onUploaded={() => setUploadRevision(value => value + 1)} />}
+          {can("reports.create") && <InProgressInspections draftOwner={draftOwner} open={inProgressOpen}
+            onToggle={async () => { if (showReportForm && !(await confirmDiscard())) return; setShowReportForm(false); setInProgressOpen(value => !value) }}
+            onResume={resumeInspection} />}
           </div>
-          {showReportForm && <InspectionForm active={view === "reports"} draftOwner={draftOwner} onClose={closeReportForm} onSubmit={handleReportSubmit} />}
-          {!showReportForm && !reportData && <InspectionReports key={uploadRevision} token={token} draftOwner={draftOwner} canReview={can("reports.review")} canCheck={userRole === "owner"} />}
+          {showReportForm && <InspectionForm key={activeDraftId} active={view === "reports"} draftOwner={draftOwner} draftId={activeDraftId}
+            initialData={editingData} onClose={closeReportForm} onSubmit={handleReportSubmit}
+            onPause={() => { setShowReportForm(false); setEditingReportId(null); setEditingData(null); setInProgressOpen(true) }} />}
+          {!showReportForm && !reportData && !inProgressOpen && <InspectionReports key={uploadRevision} token={token} draftOwner={draftOwner}
+            onPaused={() => setInProgressOpen(true)} canReview={can("reports.review")} canCheck={userRole === "owner"} />}
         </div>}
         {visitedViews.has("reports2") && <div key={`reports2:${view === "reports2" ? refreshRevision : 0}`} hidden={view !== "reports2"}>
           <InspectionReports2 token={token} draftOwner={draftOwner} canCreate={can("reports2.create")} canUpload={can("reports2.view")} />
@@ -337,6 +369,8 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
           token={token}
           reportId={null}
           draftOwner={draftOwner}
+          reportId={editingReportId}
+          draftId={activeDraftId}
           onClose={() => setReportData(null)}
           onPrint={() => window.print()}
         />

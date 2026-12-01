@@ -7,7 +7,7 @@ import { compressImage, fileToDataUrl, prepareUpload } from "../../../utils/imag
 import carDiagram from "../../../assets/car-diagram.png"
 import { MAX_PHOTOS_PER_FIELD, SECTIONS, STATUS_OPTIONS, buildInitialData, isFieldVisible, toPhotoList, withDefaults } from "./inspectionSchema"
 import { getReportFormSchema } from "../../../api/reports"
-import { clearLocalDraft, readLocalDraft, saveLocalDraft } from "../../../components/localDraft"
+import { clearLocalDraft, pauseInspection, readLocalDraft, saveLocalDraft } from "../../../components/localDraft"
 
 function MultiPhotoField({ field, value, onChange }) {
   const { key, label } = field
@@ -649,7 +649,7 @@ function Field({ field, value, onChange, reasonValue, onReasonChange, marksValue
   )
 }
 
-export default function InspectionForm({ onClose, onSubmit, initialData, active = true, draftOwner, draftId = "new" }) {
+export default function InspectionForm({ onClose, onSubmit, onPause, initialData, active = true, draftOwner, draftId = "new" }) {
   const savedSchema = initialData?._schema
   const [sections, setSections] = useState(savedSchema || SECTIONS)
   const [schemaLoaded, setSchemaLoaded] = useState(Boolean(savedSchema))
@@ -658,8 +658,10 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
   const [draftReady, setDraftReady] = useState(!draftOwner)
   const [restored, setRestored] = useState(false)
   const [draftError, setDraftError] = useState("")
+  const [pausing, setPausing] = useState(false)
   const restoredRef = useRef(false)
   const latestRef = useRef(null)
+  const draftMetaRef = useRef({})
   const draftKey = draftOwner ? `${draftOwner}:inspection:${draftId}` : null
   const formId = useId()
   useUnsavedChanges(dirty, "inspection report")
@@ -669,6 +671,7 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
     let mounted = true
     readLocalDraft(draftKey).then((draft) => {
       if (!mounted || !draft?.data) return
+      draftMetaRef.current = { paused: Boolean(draft.paused), reportId: draft.reportId || null }
       restoredRef.current = true
       const draftSections = draft.sections || savedSchema || SECTIONS
       setSections(draftSections)
@@ -685,7 +688,7 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
   useEffect(() => { latestRef.current = { data, sections, dirty, draftReady } }, [data, sections, dirty, draftReady])
   useEffect(() => {
     if (!draftKey || !draftReady || !dirty) return
-    saveLocalDraft(draftKey, { data, sections, savedAt: Date.now() })
+    saveLocalDraft(draftKey, { data, sections, ...draftMetaRef.current, savedAt: Date.now() })
       .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until you generate the report."))
   }, [draftKey, draftReady, dirty, data, sections])
 
@@ -694,7 +697,7 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
     const saveNow = () => {
       const latest = latestRef.current
       if (latest?.draftReady && latest.dirty) {
-        saveLocalDraft(draftKey, { data: latest.data, sections: latest.sections, savedAt: Date.now() }).catch(() => {})
+        saveLocalDraft(draftKey, { data: latest.data, sections: latest.sections, ...draftMetaRef.current, savedAt: Date.now() }).catch(() => {})
       }
     }
     const discard = () => {
@@ -753,12 +756,31 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
     setRestored(false)
   }
 
+  async function handlePause() {
+    if (!draftOwner || !draftReady || !schemaLoaded || pausing) return
+    setPausing(true)
+    setDraftError("")
+    const reportId = draftMetaRef.current.reportId || (draftId.startsWith("report:") ? draftId.slice(7) : null)
+    const nextDraftId = draftId === "new" ? `paused:${crypto.randomUUID()}` : draftId
+    const targetKey = `${draftOwner}:inspection:${nextDraftId}`
+    try {
+      await pauseInspection(draftOwner, draftKey, targetKey, { data, sections, reportId, savedAt: Date.now() })
+      if (latestRef.current) latestRef.current.dirty = false
+      setDirty(false)
+      onPause?.()
+    } catch (err) {
+      setDraftError(err.message || "Could not pause this inspection.")
+    } finally {
+      setPausing(false)
+    }
+  }
+
   function handleSubmit(e) {
     e.preventDefault()
     if (!draftReady) return
     if (latestRef.current) latestRef.current.dirty = false
     if (draftKey && dirty) {
-      saveLocalDraft(draftKey, { data, sections, savedAt: Date.now() }).catch(() => {})
+      saveLocalDraft(draftKey, { data, sections, ...draftMetaRef.current, savedAt: Date.now() }).catch(() => {})
     }
     onSubmit?.({ ...data, _schema: sections })
   }
@@ -769,6 +791,9 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
         <div className="tp-card-title">{initialData ? "Edit Inspection Report" : "New Inspection Report"}
           {data.scanNumber === 2 ? " — Inspection Report 2" : ""}</div>
         <div className="tp-form-head-actions">
+          {onPause && <button type="button" className="tp-form-btn tp-form-btn-secondary" disabled={!draftReady || !schemaLoaded || pausing} onClick={handlePause}>
+            {pausing ? "Saving…" : "Pause Inspection"}
+          </button>}
           {/* Same as the button at the bottom, so a long form needn't be scrolled to the end. */}
           <button type="submit" form={formId} disabled={!draftReady} className="tp-form-btn tp-form-btn-primary tp-form-head-submit">
             Generate Report

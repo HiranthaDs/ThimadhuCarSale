@@ -45,7 +45,7 @@ function FieldValue({ field, value }) {
   return <span className="ir-text-value">{grouped ? formatNumber(value, field.key === "marketPriceValuation" && /^\d+(?:\.\d+)?$/.test(String(value).replaceAll(",", "")) ? 2 : null) : value}</span>
 }
 
-export default function InspectionReport({ data, vehicleTitle, token, reportId, draftOwner, onClose, onPrint, onSaved }) {
+export default function InspectionReport({ data, vehicleTitle, token, reportId, draftOwner, draftId, onClose, onPrint, onSaved }) {
   const sections = data?._schema || SECTIONS
   const pageRef = useRef(null)
   const autoSaveStarted = useRef(false)
@@ -142,7 +142,7 @@ export default function InspectionReport({ data, vehicleTitle, token, reportId, 
         ? await replaceReportPdf(token, reportId, file, meta, onUploadProgress)
         : await uploadReportPdf(token, file, meta, onUploadProgress)
       setUploadedUrl(reportViewUrl(result.id))
-      if (draftOwner) clearLocalDraft(`${draftOwner}:inspection:${reportId ? `report:${reportId}` : "new"}`).catch(() => {})
+      if (draftOwner) await clearLocalDraft(`${draftOwner}:inspection:${draftId || (reportId ? `report:${reportId}` : "new")}`).catch(() => {})
       onSaved?.(result)
     } catch (err) {
       setUploadError(err.message || "Failed to upload PDF.")

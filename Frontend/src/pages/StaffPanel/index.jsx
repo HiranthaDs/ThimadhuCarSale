@@ -6,6 +6,7 @@ import { ReportFormEditor } from "../OwnerPanel/Customize"
 import InspectionReport from "../TechnicianPanel/components/InspectionReport"
 import Inspections from "../TechnicianPanel/components/Inspections"
 import UploadInspectionReport from "../TechnicianPanel/components/UploadInspectionReport"
+import InProgressInspections from "../TechnicianPanel/components/InProgressInspections"
 import Settings from "../TechnicianPanel/components/Settings"
 import ActivityLog from "../OwnerPanel/ActivityLog"
 import ClientProfiles from "../OwnerPanel/ClientProfiles"
@@ -50,6 +51,8 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
   const [editingReportId, setEditingReportId] = useState(null)
   const [editError, setEditError] = useState("")
   const [uploadRevision, setUploadRevision] = useState(0)
+  const [inProgressOpen, setInProgressOpen] = useState(false)
+  const [activeDraftId, setActiveDraftId] = useState("new")
 
   function handleSubmit(data) {
     setReportData(data)
@@ -80,6 +83,7 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
     setShowForm(false)
     setEditingReportId(null)
     setReportData(null)
+    setActiveDraftId("new")
   }
 
   async function handleEditReport(report) {
@@ -88,10 +92,26 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
       const detail = await getReport(token, report.id)
       setReportData(detail.form_data || {})
       setEditingReportId(report.id)
+      setActiveDraftId(`report:${report.id}`)
       setSelectedView("inspections")
       setShowForm(true)
     } catch (err) {
       setEditError(err.message || "Failed to load report for editing.")
+    }
+  }
+
+  async function resumeInspection(item) {
+    if (!(await confirmDiscard())) return
+    setEditError("")
+    try {
+      const detail = item.reportId ? await getReport(token, item.reportId) : null
+      setEditingReportId(item.reportId)
+      setReportData(detail?.form_data || null)
+      setActiveDraftId(item.key.slice(`${draftOwner}:inspection:`.length))
+      setInProgressOpen(false)
+      setShowForm(true)
+    } catch (err) {
+      setEditError(err.message || "Could not open this inspection for editing.")
     }
   }
 
@@ -151,6 +171,8 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
                 else {
                   setEditingReportId(null)
                   setReportData(null)
+                  setActiveDraftId("new")
+                  setInProgressOpen(false)
                   setShowForm(true)
                 }
               }}
@@ -158,18 +180,22 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
               {showForm ? "Close Inspection Report" : "+ Inspection Report"}
             </button>}
             {(role === "admin" || can("reports.upload") || can("reports.create")) && <UploadInspectionReport token={token} onUploaded={() => setUploadRevision(value => value + 1)} />}
+            {role !== "admin" && can("reports.create") && <InProgressInspections draftOwner={draftOwner} open={inProgressOpen}
+              onToggle={async () => { if (showForm && !(await confirmDiscard())) return; setShowForm(false); setInProgressOpen(value => !value) }}
+              onResume={resumeInspection} />}
             </div>
             {showForm ? (
               <InspectionForm
                 draftOwner={draftOwner}
-                draftId={editingReportId ? `report:${editingReportId}` : "new"}
+                draftId={activeDraftId}
                 active={view === "inspections"}
                 onClose={closeForm}
+                onPause={() => { setShowForm(false); setEditingReportId(null); setReportData(null); setInProgressOpen(true) }}
                 onSubmit={handleSubmit}
                 initialData={editingReportId ? reportData : null}
               />
             ) : (
-              <Inspections key={uploadRevision} token={token} canEdit={role !== "admin" && can("reports.create")} onEdit={handleEditReport} />
+              !inProgressOpen && <Inspections key={uploadRevision} token={token} canEdit={role !== "admin" && can("reports.create")} onEdit={handleEditReport} />
             )}
         </div>}
 
@@ -204,6 +230,7 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
           token={token}
           reportId={editingReportId}
           draftOwner={draftOwner}
+          draftId={activeDraftId}
           onClose={() => {
             setReportData(null)
             setEditingReportId(null)
