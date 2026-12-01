@@ -685,11 +685,8 @@ export default function InspectionForm({ onClose, onSubmit, initialData, active 
   useEffect(() => { latestRef.current = { data, sections, dirty, draftReady } }, [data, sections, dirty, draftReady])
   useEffect(() => {
     if (!draftKey || !draftReady || !dirty) return
-    const timer = window.setTimeout(() => {
-      saveLocalDraft(draftKey, { data, sections, savedAt: Date.now() })
-        .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until you generate the report."))
-    }, 250)
-    return () => window.clearTimeout(timer)
+    saveLocalDraft(draftKey, { data, sections, savedAt: Date.now() })
+      .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until you generate the report."))
   }, [draftKey, draftReady, dirty, data, sections])
 
   useEffect(() => {

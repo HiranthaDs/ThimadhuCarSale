@@ -550,12 +550,12 @@ export default function ClientProfileForm({ token, profile, draftOwner, readOnly
   const [activeTab, setActiveTab] = useState("client_details")
   const [form, setForm] = useState(() => (isEdit ? mapProfileToForm(profile) : initialFormState))
   const [dirty, setDirty] = useState(false)
-  const [draftReady, setDraftReady] = useState(!draftOwner || isEdit || readOnly)
+  const [draftReady, setDraftReady] = useState(!draftOwner || readOnly)
   const [draftRestored, setDraftRestored] = useState(false)
   const [draftError, setDraftError] = useState("")
   const restoredRef = useRef(false)
   const latestRef = useRef(null)
-  const draftKey = draftOwner && !isEdit && !readOnly ? `${draftOwner}:client-profile:new` : null
+  const draftKey = draftOwner && !readOnly ? `${draftOwner}:client-profile:${isEdit ? `profile:${profile.id}` : "new"}` : null
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
   const [customFields, setCustomFields] = useState((profile?.custom_field_schema || []).filter((field) => field.key?.startsWith("custom_")))
@@ -572,7 +572,7 @@ export default function ClientProfileForm({ token, profile, draftOwner, readOnly
     readLocalDraft(draftKey).then((draft) => {
       if (!active || !draft?.form) return
       restoredRef.current = true
-      setForm({ ...initialFormState, ...draft.form })
+      setForm(isEdit ? { ...mapProfileToForm(profile), ...draft.form } : { ...initialFormState, ...draft.form })
       if (TABS.some((tab) => tab.key === draft.activeTab)) setActiveTab(draft.activeTab)
       setDirty(true)
       setDraftRestored(true)
@@ -580,16 +580,13 @@ export default function ClientProfileForm({ token, profile, draftOwner, readOnly
       if (active) setDraftError("Draft recovery is unavailable on this device.")
     }).finally(() => { if (active) setDraftReady(true) })
     return () => { active = false }
-  }, [draftKey])
+  }, [draftKey, isEdit, profile])
 
   useEffect(() => { latestRef.current = { form, activeTab, dirty, draftReady } }, [form, activeTab, dirty, draftReady])
   useEffect(() => {
     if (!draftKey || !draftReady || !dirty) return
-    const timer = window.setTimeout(() => {
-      saveLocalDraft(draftKey, { form, activeTab, savedAt: Date.now() })
-        .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until the profile is saved."))
-    }, 250)
-    return () => window.clearTimeout(timer)
+    saveLocalDraft(draftKey, { form, activeTab, savedAt: Date.now() })
+      .catch(() => setDraftError("Draft could not be saved on this device. Keep this page open until the profile is saved."))
   }, [draftKey, draftReady, dirty, form, activeTab])
 
   useEffect(() => {
@@ -738,13 +735,18 @@ export default function ClientProfileForm({ token, profile, draftOwner, readOnly
       if (!isEdit && builtinHidden.includes(builtinKey("previous_owner", "Registration Status"))) payload.registration_type = null
       if (isEdit) {
         const updated = await updateClientProfile(token, profile.id, payload)
+        if (draftKey) {
+          if (latestRef.current) latestRef.current.dirty = false
+          setDirty(false)
+          await clearLocalDraft(draftKey).catch(() => setDraftError("Saved, but the local draft could not be cleared on this device."))
+        }
         onUpdated?.(updated)
       } else {
         const created = await createClientProfile(token, payload)
         if (draftKey) {
           if (latestRef.current) latestRef.current.dirty = false
           setDirty(false)
-          clearLocalDraft(draftKey).catch(() => {})
+          await clearLocalDraft(draftKey).catch(() => setDraftError("Saved, but the local draft could not be cleared on this device."))
         }
         onCreated?.(created)
       }

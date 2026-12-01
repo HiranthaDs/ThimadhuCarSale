@@ -17,10 +17,11 @@ async function access(key, mode, action) {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE, mode)
     const request = action(transaction.objectStore(STORE), key)
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-    transaction.oncomplete = () => db.close()
-    transaction.onabort = () => db.close()
+    let result
+    request.onsuccess = () => { result = request.result }
+    transaction.oncomplete = () => { db.close(); resolve(result) }
+    transaction.onabort = () => { db.close(); reject(transaction.error || request.error) }
+    transaction.onerror = () => { db.close(); reject(transaction.error || request.error) }
   })
 }
 
