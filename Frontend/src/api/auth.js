@@ -3,7 +3,22 @@ import { advanceAuthEpoch, apiRequest } from "./client"
 export async function login(email, password) {
   const result = await apiRequest("/auth/login", { method: "POST", body: { email, password }, notifyOnUnauthorized: false })
   advanceAuthEpoch()
-  return result
+  // Do not show a signed-in workspace until this browser proves it sends the
+  // newly set cookie back. Some older iPhone PWAs appeared to sign in and then
+  // immediately fell back to the login screen on the first account check.
+  try {
+    let user
+    try { user = await me() } catch (err) {
+      if (err.status !== 401) throw err
+      await new Promise((resolve) => window.setTimeout(resolve, 500))
+      user = await me()
+    }
+    return { ...result, user }
+  } catch (err) {
+    throw new Error(err.status === 401
+      ? "This device did not keep the sign-in cookie. Open the latest app version and try again."
+      : "Could not verify sign-in. Check your connection and try again.")
+  }
 }
 
 export function me() {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import Login from "./pages/Login"
 const OwnerPanel = lazy(() => import("./pages/OwnerPanel"))
 const StaffPanel = lazy(() => import("./pages/StaffPanel"))
@@ -22,42 +22,70 @@ function sameSessionAccess(previous, next) {
   return before.length === after.length && before.every((permission, index) => permission === after[index])
 }
 
+const pause = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms))
+
+async function loadSession() {
+  let lastError
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try { return await me() } catch (err) {
+      lastError = err
+      if (attempt < 2) await pause(err.status === 401 ? 500 : 750 * (attempt + 1))
+    }
+  }
+  throw lastError
+}
+
 function App() {
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [sessionNotice, setSessionNotice] = useState("")
+  const [startupError, setStartupError] = useState("")
+  const [retrySession, setRetrySession] = useState(0)
+  const checkingUnauthorized = useRef(false)
 
   useEffect(() => {
     let active = true
     // Remove credentials saved by older versions. Sessions now use an HttpOnly cookie.
     try { localStorage.removeItem("thimadu_session") } catch { /* Storage may be disabled. */ }
-    const expired = () => {
+    const expired = async () => {
+      if (checkingUnauthorized.current) return
+      checkingUnauthorized.current = true
       // A 401 from an old in-flight request can arrive after a new login.
-      // Confirm the current cookie before clearing the new session.
+      // Confirm the current cookie twice before clearing the new session.
       const epoch = currentAuthEpoch()
-      me().then(user => {
+      try {
+        let user
+        try { user = await me() } catch (err) {
+          if (err.status !== 401) return
+          await pause(800)
+          user = await me()
+        }
         if (active && epoch === currentAuthEpoch()) {
           const next = toSession(user)
           setSession(previous => previous && (sameSessionAccess(previous, next) ? previous : next))
         }
-      }).catch(err => {
+      } catch (err) {
         if (active && epoch === currentAuthEpoch() && err.status === 401) {
           setSession(null)
           setError("")
-          setSessionNotice("Your session ended. Please sign in again.")
+          setSessionNotice(err.message === "Not authenticated."
+            ? "This device did not send its sign-in cookie. Please sign in again."
+            : "Your session expired or was ended. Please sign in again.")
         }
-      })
+      } finally { checkingUnauthorized.current = false }
     }
     window.addEventListener("thimadu:unauthorized", expired)
-    me().then(user => {
+    loadSession().then(user => {
       if (active) setSession(toSession(user))
-    }).catch(() => {}).finally(() => { if (active) setLoading(false) })
+    }).catch((err) => {
+      if (active && err.status !== 401) setStartupError("Could not check your session. Check your connection and retry.")
+    }).finally(() => { if (active) setLoading(false) })
     return () => {
       active = false
       window.removeEventListener("thimadu:unauthorized", expired)
     }
-  }, [])
+  }, [retrySession])
 
   const hasSession = Boolean(session)
   useEffect(() => {
@@ -78,7 +106,7 @@ function App() {
     }
     refresh()
     document.addEventListener("visibilitychange", refresh)
-    const accessRefresh = window.setInterval(refresh, 15000)
+    const accessRefresh = window.setInterval(refresh, 5 * 60 * 1000)
     return () => {
       active = false
       document.removeEventListener("visibilitychange", refresh)
@@ -99,6 +127,13 @@ function App() {
   }
 
   if (loading) return <p role="status">Loading your account...</p>
+  if (startupError && !session) return <div role="alert" className="tp-form-error">
+    {startupError} <button type="button" onClick={() => {
+      setStartupError("")
+      setLoading(true)
+      setRetrySession((value) => value + 1)
+    }}>Retry</button>
+  </div>
   if (!session) return <Login notice={sessionNotice} onLogin={(user) => { setSessionNotice(""); setSession(toSession(user)) }} />
   const ActivePanel = panels[session.role] ?? StaffPanel
   return <>

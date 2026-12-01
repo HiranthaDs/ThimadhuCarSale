@@ -5,6 +5,7 @@ import io
 import os
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -26,6 +27,8 @@ from auth.service import AuthService
 from auth.schema import LoginRequest
 from auth.router import router as auth_router
 from core.database import Base, get_db
+from core.config import get_settings
+from core.security import decode_access_token
 from core.middleware import BodySizeLimitMiddleware
 from core.media import decode_data_url, validate_file
 from core.rate_limit import consume
@@ -85,6 +88,7 @@ class SecurityTests(unittest.TestCase):
         status,data,headers=self.request("/auth/login",{"email":self.user.email,"password":"Original123!"})
         self.assertEqual(status,200);self.assertNotIn("access_token",data)
         raw=headers[b"set-cookie"].decode();self.assertIn("HttpOnly",raw)
+        self.assertIn("Max-Age=86400", raw)
         return raw.split(";",1)[0]
     def test_cookie_login_csrf_and_logout(self):
         status,_,_=self.request("/auth/login",{"email":self.user.email,"password":"Original123!"},origin="https://evil.example")
@@ -94,6 +98,27 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.request("/auth/logout",cookie=cookie,origin=None)[0],403)
         self.assertEqual(self.request("/auth/logout",cookie=cookie)[0],204)
         self.assertEqual(self.request("/auth/me",method="GET",cookie=cookie)[0],401)
+    def test_cookie_session_lasts_24_hours_from_login(self):
+        cookie = self.login()
+        settings = get_settings()
+        self.assertEqual(settings.access_token_expire_minutes, 1440)
+        token = cookie.split("=", 1)[1]
+        token_expiry = datetime.fromtimestamp(decode_access_token(token)["exp"], timezone.utc)
+        session = self.db.scalar(select(AuthSession).where(AuthSession.user_id == self.user.id))
+        expiry = session.expires_at.replace(tzinfo=timezone.utc) if session.expires_at.tzinfo is None else session.expires_at
+        self.assertGreater(expiry, datetime.now(timezone.utc) + timedelta(hours=23, minutes=59))
+        self.assertLess(abs((expiry - token_expiry).total_seconds()), 2)
+        session.expires_at = datetime.now(timezone.utc) + timedelta(minutes=20)
+        self.db.commit()
+        status, _, headers = self.request("/auth/me", method="GET", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"set-cookie", headers)
+        self.db.refresh(session)
+        expires = session.expires_at.replace(tzinfo=timezone.utc) if session.expires_at.tzinfo is None else session.expires_at
+        self.assertLess(expires, datetime.now(timezone.utc) + timedelta(minutes=21))
+        session.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.db.commit()
+        self.assertEqual(self.request("/auth/me", method="GET", cookie=cookie)[0], 401)
     def test_name_change_shows_previous_name_and_keeps_session(self):
         cookie=self.login()
         status,body,_=self.request("/auth/me/name",{"full_name":"  New   Owner  "},method="PATCH",cookie=cookie)

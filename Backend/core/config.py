@@ -14,9 +14,9 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = Field(default=300, ge=5, le=480)
+    access_token_expire_minutes: int = Field(default=1440, ge=5, le=1440)
     cookie_secure: bool = True
-    cookie_samesite: Literal["lax", "strict", "none"] = "none"
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     api_root_path: str = ""
     allowed_hosts: str = "localhost,127.0.0.1"
     database_pool_size: int = Field(default=5, ge=1, le=20)

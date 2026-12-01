@@ -24,6 +24,13 @@ class AuthService:
         self.db = db
         self.repository = UserRepository(db)
 
+    @staticmethod
+    def session_token(user: User, session_id: uuid.UUID) -> str:
+        return create_access_token(subject=str(user.id), extra_claims={
+            "role": user.role.value, "pwd": password_version(user.hashed_password),
+            "sid": str(session_id),
+        })
+
     def login(self, payload: LoginRequest) -> TokenResponse:
         settings = get_settings()
         user = self.db.scalar(select(User).where(User.email == payload.email.lower()).with_for_update().execution_options(populate_existing=True))
@@ -46,7 +53,7 @@ class AuthService:
         self.db.execute(delete(AuthSession).where(AuthSession.expires_at < datetime.now(timezone.utc)))
         self.db.add(session)
         self.db.commit()
-        token = create_access_token(subject=str(user.id), extra_claims={"role": user.role.value, "pwd": password_version(user.hashed_password), "sid": str(session.id)})
+        token = self.session_token(user, session.id)
         return TokenResponse(access_token=token, user=user)
 
     def _require_account_manager(self, current_user: User) -> None:

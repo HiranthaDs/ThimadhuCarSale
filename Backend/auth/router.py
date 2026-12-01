@@ -24,6 +24,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 can_manage_accounts = require_permission("accounts.manage")
 
 
+def _set_session_cookie(response: Response, token: str) -> None:
+    settings = get_settings()
+    response.set_cookie("thimadhu_session", token, httponly=True,
+                        secure=settings.cookie_secure, samesite=settings.cookie_samesite,
+                        max_age=settings.access_token_expire_minutes * 60, path="/")
+
+
 def _session_user(db: Session, user) -> SessionUserOut:
     out = SessionUserOut.model_validate(user)
     out.permissions = sorted(PermissionService(db).for_user(user))
@@ -36,10 +43,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     consume(db, "login-requester", ip + ":" + payload.email.lower(), 10, 600)
     consume(db, "login-account", payload.email.lower(), 100, 3600)
     result = AuthService(db).login(payload)
-    settings = get_settings()
-    response.set_cookie("thimadhu_session", result.access_token, httponly=True,
-                        secure=settings.cookie_secure, samesite=settings.cookie_samesite,
-                        max_age=settings.access_token_expire_minutes * 60, path="/")
+    _set_session_cookie(response, result.access_token)
     response.headers["Cache-Control"] = "no-store"
     return BrowserSessionResponse(user=_session_user(db, result.user))
 
@@ -55,7 +59,9 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db),
 
 
 @router.get("/me", response_model=SessionUserOut)
-def me(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def me(response: Response, db: Session = Depends(get_db),
+       current_user: User = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
     return _session_user(db, current_user)
 
 
