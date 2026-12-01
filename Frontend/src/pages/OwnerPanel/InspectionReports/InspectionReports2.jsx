@@ -136,6 +136,7 @@ export default function InspectionReports2({ token, draftOwner, canCreate = true
         token={token}
         reportId={editingId}
         draftOwner={draftOwner}
+        draftId={`report:${editingId}`}
         onSaved={loadReports}
         onClose={() => {
           // Same as Scan 1: once generated, go back to the Inspection Report 2 list, not the form.

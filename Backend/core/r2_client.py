@@ -150,6 +150,24 @@ def delete_client_document(url: str | None) -> None:
     return None
 
 FORM_ATTACHMENT_PREFIX = "form-attachments"
+DRAFT_PREFIX = "inspection-drafts"
+
+
+def put_inspection_draft(user_id, draft_id: str, content: bytes) -> None:
+    _put(REPORTS_BUCKET, f"{DRAFT_PREFIX}/{user_id}/{draft_id}.json", content, "application/json")
+
+
+def get_inspection_draft(user_id, draft_id: str) -> bytes:
+    response = _client.get_object(Bucket=REPORTS_BUCKET, Key=f"{DRAFT_PREFIX}/{user_id}/{draft_id}.json")
+    with response["Body"] as body:
+        content = body.read(16 * 1024 * 1024 + 1)
+    if len(content) > 16 * 1024 * 1024:
+        raise HTTPException(413, "Inspection draft is too large.")
+    return content
+
+
+def delete_inspection_draft(user_id, draft_id: str) -> None:
+    _delete(REPORTS_BUCKET, f"{DRAFT_PREFIX}/{user_id}/{draft_id}.json")
 
 
 def upload_form_attachment(content: bytes, content_type: str) -> str:

@@ -50,6 +50,12 @@ function collectDataUrls(value, into) {
   }
 }
 
+export function forgetUploadedAttachments(formData) {
+  const values = new Set()
+  collectDataUrls(formData, values)
+  values.forEach((value) => uploadedAttachments.delete(value))
+}
+
 function replaceDataUrls(value) {
   if (typeof value === "string") return uploadedAttachments.get(value) ?? value
   if (Array.isArray(value)) return value.map(replaceDataUrls)
@@ -84,6 +90,43 @@ async function offloadAttachments(token, formData, onSent) {
   }
   await flush()
   return replaceDataUrls(formData)
+}
+
+const pendingDraftSaves = new Map()
+
+export function waitForDraftSave(id) {
+  return pendingDraftSaves.get(id) || Promise.resolve()
+}
+
+export function listCloudDrafts() {
+  return apiRequest("/reports/drafts")
+}
+
+export function getCloudDraft(id) {
+  return apiRequest(`/reports/drafts/${encodeURIComponent(id)}`)
+}
+
+export function saveCloudDraft(id, data, sections, reportId, sourceId) {
+  const previous = waitForDraftSave(id)
+  const current = previous.catch(() => {}).then(async () => {
+    if (sourceId && sourceId !== id) await waitForDraftSave(sourceId).catch(() => {})
+    const uploaded = await offloadAttachments(true, data)
+    return apiRequest(`/reports/drafts/${encodeURIComponent(id)}`, {
+      method: "PUT", body: { data: uploaded, sections, reportId, sourceId },
+    })
+  })
+  pendingDraftSaves.set(id, current)
+  current.finally(() => { if (pendingDraftSaves.get(id) === current) pendingDraftSaves.delete(id) }).catch(() => {})
+  return current
+}
+
+export function deleteCloudDraft(id) {
+  const previous = waitForDraftSave(id)
+  const current = previous.catch(() => {}).then(() =>
+    apiRequest(`/reports/drafts/${encodeURIComponent(id)}`, { method: "DELETE" }))
+  pendingDraftSaves.set(id, current)
+  current.finally(() => { if (pendingDraftSaves.get(id) === current) pendingDraftSaves.delete(id) }).catch(() => {})
+  return current
 }
 
 // Sends a multipart request with XMLHttpRequest, which (unlike fetch) reports
@@ -133,6 +176,7 @@ function buildReportFormData(file, meta = {}) {
   if (meta.inspectionNumber) formData.append("inspection_number", String(meta.inspectionNumber))
   if (meta.vehicleTitle) formData.append("vehicle_title", meta.vehicleTitle)
   if (meta.buyerName) formData.append("buyer_name", meta.buyerName)
+  if (meta.draftId) formData.append("draft_id", meta.draftId)
   // Sent as a file part: plain text fields are capped at 1MB by the server, and
   // the form data carries every inspection photo.
   if (meta.formData) {

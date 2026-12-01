@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { clearLocalDraft, listPausedInspections } from "../../../components/localDraft"
+import { deleteCloudDraft, listCloudDrafts } from "../../../api/reports"
 import { confirmDialog } from "../../../components/ConfirmDialog"
 
 export default function InProgressInspections({ draftOwner, open, onToggle, onResume }) {
@@ -10,10 +11,19 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
   async function refresh() {
     if (!draftOwner) return
     try {
-      setItems(await listPausedInspections(draftOwner))
-      setError("")
+      const [cloudResult, localResult] = await Promise.allSettled([listCloudDrafts(), listPausedInspections(draftOwner)])
+      if (cloudResult.status === "rejected" && localResult.status === "rejected") throw cloudResult.reason
+      const cloud = cloudResult.status === "fulfilled" ? cloudResult.value : []
+      const local = localResult.status === "fulfilled" ? localResult.value : []
+      const byId = new Map(cloud.map((item) => [item.id, { ...item, key: `${draftOwner}:inspection:${item.id}` }]))
+      for (const item of local) {
+        const id = item.key.slice(`${draftOwner}:inspection:`.length)
+        if (!byId.has(id)) byId.set(id, { ...item, id })
+      }
+      setItems([...byId.values()].sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt)))
+      setError(cloudResult.status === "rejected" ? "Cloud storage is unavailable. Showing drafts saved on this device." : "")
     } catch {
-      setError("Could not load inspections in progress on this device.")
+      setError("Could not load inspections in progress from the server.")
     }
   }
 
@@ -29,6 +39,7 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
     if (!confirmed) return
     setBusyKey(item.key)
     try {
+      await deleteCloudDraft(item.id)
       await clearLocalDraft(item.key)
       await refresh()
     } catch {

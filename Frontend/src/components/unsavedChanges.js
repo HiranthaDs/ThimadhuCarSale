@@ -3,9 +3,27 @@ import { confirmDialog } from "./ConfirmDialog"
 
 // Forms that currently hold unsaved entries: id -> what would be lost.
 const dirtyForms = new Map()
+const discardTasks = new Set()
 const notifyDirtyForms = () => window.dispatchEvent(new Event("thimadu:unsaved-changes"))
 
 export const hasUnsavedChanges = () => dirtyForms.size > 0
+
+export function registerDiscardTask(task) {
+  discardTasks.add(task)
+  return () => discardTasks.delete(task)
+}
+
+async function discardOpenForms() {
+  try {
+    await Promise.all([...discardTasks].map((task) => task()))
+  } catch {
+    return false
+  }
+  window.dispatchEvent(new Event("thimadu:discard-unsaved"))
+  dirtyForms.clear()
+  notifyDirtyForms()
+  return true
+}
 
 // Closing or refreshing the browser tab: the browser shows its own "Leave site?" prompt.
 window.addEventListener("beforeunload", (e) => {
@@ -38,8 +56,7 @@ export async function confirmDiscard() {
     cancelLabel: "Keep editing",
     danger: true,
   })
-  if (discard) { window.dispatchEvent(new Event("thimadu:discard-unsaved")); dirtyForms.clear(); notifyDirtyForms() }
-  return discard
+  return discard ? discardOpenForms() : false
 }
 
 // The form's ✕ button: always asks, even before anything has been entered.
@@ -52,8 +69,7 @@ export async function confirmCloseForm(label) {
     cancelLabel: "Keep editing",
     danger: unsaved,
   })
-  if (close) { window.dispatchEvent(new Event("thimadu:discard-unsaved")); dirtyForms.clear(); notifyDirtyForms() }
-  return close
+  return close ? discardOpenForms() : false
 }
 
 // Logging out: always asks, and warns about unsaved entries in the same popup.
@@ -68,6 +84,5 @@ export async function confirmLogout() {
     cancelLabel: "Cancel",
     danger: unsaved,
   })
-  if (logout) { window.dispatchEvent(new Event("thimadu:discard-unsaved")); dirtyForms.clear(); notifyDirtyForms() }
-  return logout
+  return logout ? discardOpenForms() : false
 }

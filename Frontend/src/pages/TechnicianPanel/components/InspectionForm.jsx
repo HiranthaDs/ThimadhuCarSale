@@ -2,12 +2,13 @@ import { useEffect, useId, useRef, useState } from "react"
 import DatePicker from "../../../components/DatePicker"
 import GroupedNumberInput from "../../../components/GroupedNumberInput"
 import CameraButton from "../../../components/CameraCapture"
-import { confirmCloseForm, confirmDiscard, useUnsavedChanges } from "../../../components/unsavedChanges"
+import { confirmCloseForm, confirmDiscard, registerDiscardTask, useUnsavedChanges } from "../../../components/unsavedChanges"
 import { compressImage, fileToDataUrl, prepareUpload } from "../../../utils/image"
 import carDiagram from "../../../assets/car-diagram.png"
 import { MAX_PHOTOS_PER_FIELD, SECTIONS, STATUS_OPTIONS, buildInitialData, isFieldVisible, toPhotoList, withDefaults } from "./inspectionSchema"
 import { getReportFormSchema } from "../../../api/reports"
 import { clearLocalDraft, pauseInspection, readLocalDraft, saveLocalDraft } from "../../../components/localDraft"
+import { deleteCloudDraft, forgetUploadedAttachments, getCloudDraft, saveCloudDraft } from "../../../api/reports"
 
 function MultiPhotoField({ field, value, onChange }) {
   const { key, label } = field
@@ -659,19 +660,40 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
   const [restored, setRestored] = useState(false)
   const [draftError, setDraftError] = useState("")
   const [pausing, setPausing] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const [cloudRetry, setCloudRetry] = useState(0)
+  const [cloudStatus, setCloudStatus] = useState("")
   const restoredRef = useRef(false)
   const latestRef = useRef(null)
   const draftMetaRef = useRef({})
+  const cloudSavingRef = useRef(false)
+  const cloudVersionRef = useRef(0)
+  const cloudSyncedDataRef = useRef(null)
+  const cloudRetryTimerRef = useRef(null)
   const draftKey = draftOwner ? `${draftOwner}:inspection:${draftId}` : null
   const formId = useId()
   useUnsavedChanges(dirty, "inspection report")
+  useEffect(() => registerDiscardTask(async () => {
+    try {
+      await deleteCloudDraft(draftId)
+    } catch (err) {
+      setDraftError(`Could not discard the cloud draft: ${err.message}`)
+      throw err
+    }
+  }), [draftId])
 
   useEffect(() => {
     if (!draftKey) return
     let mounted = true
-    readLocalDraft(draftKey).then((draft) => {
-      if (!mounted || !draft?.data) return
-      draftMetaRef.current = { paused: Boolean(draft.paused), reportId: draft.reportId || null }
+    Promise.allSettled([readLocalDraft(draftKey), getCloudDraft(draftId)]).then(([local, cloud]) => {
+      if (!mounted) return
+      const localDraft = local.status === "fulfilled" ? local.value : null
+      const cloudDraft = cloud.status === "fulfilled" ? cloud.value : null
+      const draft = cloudDraft && (!localDraft || localDraft.cloudSynced || new Date(cloudDraft.savedAt).getTime() >= localDraft.savedAt)
+        ? cloudDraft : localDraft
+      if (!draft?.data) return
+      draftMetaRef.current = { paused: Boolean(draft.paused), reportId: draft.reportId || null,
+        cloudSynced: Boolean(draft.cloudSynced || draft === cloudDraft) }
       restoredRef.current = true
       const draftSections = draft.sections || savedSchema || SECTIONS
       setSections(draftSections)
@@ -679,13 +701,14 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
       setSchemaLoaded(true)
       setDirty(true)
       setRestored(true)
-    }).catch(() => {
-      if (mounted) setDraftError("Draft recovery is unavailable on this device.")
-    }).finally(() => { if (mounted) setDraftReady(true) })
+    }).catch(() => { if (mounted) setDraftError("Draft recovery is unavailable.") })
+      .finally(() => { if (mounted) setDraftReady(true) })
     return () => { mounted = false }
   }, [draftKey, savedSchema])
 
   useEffect(() => { latestRef.current = { data, sections, dirty, draftReady } }, [data, sections, dirty, draftReady])
+  useEffect(() => { cloudVersionRef.current += 1 }, [data, sections])
+  useEffect(() => () => window.clearTimeout(cloudRetryTimerRef.current), [])
   useEffect(() => {
     if (!draftKey || !draftReady || !dirty) return
     saveLocalDraft(draftKey, { data, sections, ...draftMetaRef.current, savedAt: Date.now() })
@@ -693,11 +716,47 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
   }, [draftKey, draftReady, dirty, data, sections])
 
   useEffect(() => {
+    if (!draftKey || !draftReady || !dirty || !schemaLoaded || pausing || generating || data === cloudSyncedDataRef.current) return
+    const timer = window.setTimeout(() => {
+      if (cloudSavingRef.current) return
+      cloudSavingRef.current = true
+      setCloudStatus("Saving to cloud…")
+      const version = cloudVersionRef.current
+      const reportId = draftMetaRef.current.reportId || (draftId.startsWith("report:") ? draftId.slice(7) : null)
+      saveCloudDraft(draftId, data, sections, reportId)
+        .then((result) => {
+          window.clearTimeout(cloudRetryTimerRef.current)
+          setDraftError("")
+          if (version === cloudVersionRef.current) {
+            forgetUploadedAttachments(data)
+            draftMetaRef.current.cloudSynced = true
+            cloudSyncedDataRef.current = result.data
+            setData(result.data)
+            setCloudStatus("Saved to cloud")
+          }
+        })
+        .catch((err) => {
+          setCloudStatus("")
+          setDraftError(`Cloud draft was not saved: ${err.message}`)
+          cloudRetryTimerRef.current = window.setTimeout(() => setCloudRetry((value) => value + 1), 5000)
+        }).finally(() => {
+          cloudSavingRef.current = false
+          if (version !== cloudVersionRef.current && latestRef.current?.dirty) setCloudRetry((value) => value + 1)
+        })
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [draftKey, draftId, draftReady, dirty, schemaLoaded, pausing, generating, data, sections, cloudRetry])
+
+  useEffect(() => {
     if (!draftKey) return
     const saveNow = () => {
       const latest = latestRef.current
       if (latest?.draftReady && latest.dirty) {
         saveLocalDraft(draftKey, { data: latest.data, sections: latest.sections, ...draftMetaRef.current, savedAt: Date.now() }).catch(() => {})
+        if (document.visibilityState === "hidden") {
+          const reportId = draftMetaRef.current.reportId || (draftId.startsWith("report:") ? draftId.slice(7) : null)
+          saveCloudDraft(draftId, latest.data, latest.sections, reportId).catch(() => {})
+        }
       }
     }
     const discard = () => {
@@ -712,7 +771,7 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
       window.removeEventListener("pagehide", saveNow)
       window.removeEventListener("thimadu:discard-unsaved", discard)
     }
-  }, [draftKey])
+  }, [draftKey, draftId])
 
   useEffect(() => {
     if (savedSchema || !active) return
@@ -742,6 +801,8 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
 
   function update(key, value) {
     setDirty(true)
+    draftMetaRef.current.cloudSynced = false
+    setCloudStatus("Pending cloud save")
     setData((prev) => ({ ...prev, [key]: value }))
   }
 
@@ -764,7 +825,11 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
     const nextDraftId = draftId === "new" ? `paused:${crypto.randomUUID()}` : draftId
     const targetKey = `${draftOwner}:inspection:${nextDraftId}`
     try {
-      await pauseInspection(draftOwner, draftKey, targetKey, { data, sections, reportId, savedAt: Date.now() })
+      const saved = await saveCloudDraft(nextDraftId, data, sections, reportId, draftId === nextDraftId ? null : draftId)
+      forgetUploadedAttachments(data)
+      await pauseInspection(draftOwner, draftKey, targetKey, { data: saved.data, sections, reportId,
+        cloudSynced: true, savedAt: new Date(saved.savedAt).getTime() })
+        .catch(() => clearLocalDraft(draftKey).catch(() => {}))
       if (latestRef.current) latestRef.current.dirty = false
       setDirty(false)
       onPause?.()
@@ -775,14 +840,23 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
     }
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault()
-    if (!draftReady) return
-    if (latestRef.current) latestRef.current.dirty = false
-    if (draftKey && dirty) {
-      saveLocalDraft(draftKey, { data, sections, ...draftMetaRef.current, savedAt: Date.now() }).catch(() => {})
+    if (!draftReady || generating) return
+    setGenerating(true)
+    try {
+      const reportId = draftMetaRef.current.reportId || (draftId.startsWith("report:") ? draftId.slice(7) : null)
+      const saved = await saveCloudDraft(draftId, data, sections, reportId)
+      if (latestRef.current) latestRef.current.dirty = false
+      if (draftKey && dirty) saveLocalDraft(draftKey, { data: saved.data, sections, ...draftMetaRef.current, cloudSynced: true,
+        savedAt: new Date(saved.savedAt).getTime() }).catch(() => {})
+      forgetUploadedAttachments(data)
+      onSubmit?.({ ...saved.data, _schema: sections })
+    } catch (err) {
+      setDraftError(`Cloud draft was not saved: ${err.message}`)
+    } finally {
+      setGenerating(false)
     }
-    onSubmit?.({ ...data, _schema: sections })
   }
 
   const form = (
@@ -795,7 +869,7 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
             {pausing ? "Saving…" : "Pause Inspection"}
           </button>}
           {/* Same as the button at the bottom, so a long form needn't be scrolled to the end. */}
-          <button type="submit" form={formId} disabled={!draftReady} className="tp-form-btn tp-form-btn-primary tp-form-head-submit">
+          <button type="submit" form={formId} disabled={!draftReady || generating} className="tp-form-btn tp-form-btn-primary tp-form-head-submit">
             Generate Report
           </button>
           <button type="button" className="tp-form-close" onClick={handleClose} aria-label="Close">
@@ -805,7 +879,8 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
       </div>
 
       <form id={formId} onSubmit={handleSubmit}>
-        {restored && <p className="tp-muted" role="status">Recovered your unfinished inspection from this device.</p>}
+        {restored && <p className="tp-muted" role="status">Recovered your unfinished inspection.</p>}
+        {cloudStatus && <p className="tp-muted" role="status">{cloudStatus}</p>}
         {draftError && <p className="tp-form-error" role="alert">{draftError}</p>}
         {!schemaLoaded || !draftReady ? <p className="tp-muted">Loading inspection form…</p> : sections.map((section) => (
           <div className="tp-form-section" key={section.title}>

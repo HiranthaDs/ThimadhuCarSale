@@ -130,6 +130,35 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(body["former_name"],"New Owner")
         self.assertEqual(self.request("/auth/me/name",{"full_name":"   "},method="PATCH",cookie=cookie)[0],422)
+    def test_cloud_inspection_drafts_move_limit_and_delete(self):
+        cookie = self.login()
+        objects = {}
+        def put(user_id, draft_id, content): objects[(user_id, draft_id)] = content
+        def get(user_id, draft_id): return objects[(user_id, draft_id)]
+        def remove(user_id, draft_id): objects.pop((user_id, draft_id), None)
+        with patch("reports.router.put_inspection_draft", side_effect=put), \
+             patch("reports.router.get_inspection_draft", side_effect=get), \
+             patch("reports.router.delete_inspection_draft", side_effect=remove):
+            base = {"data": {"registrationNumber": "ABC-123"}, "sections": []}
+            self.assertEqual(self.request("/reports/drafts/new", base, method="PUT", cookie=cookie)[0], 200)
+            self.assertEqual(self.request("/reports/drafts", method="GET", cookie=cookie)[1][0]["registrationNumber"], "ABC-123")
+            paused = "paused:" + str(uuid.uuid4())
+            self.assertEqual(self.request(f"/reports/drafts/{paused}", {**base, "sourceId": "new"}, method="PUT", cookie=cookie)[0], 200)
+            self.assertEqual(len(self.request("/reports/drafts", method="GET", cookie=cookie)[1]), 1)
+            self.assertEqual(self.request(f"/reports/drafts/{paused}", method="GET", cookie=cookie)[1]["data"]["registrationNumber"], "ABC-123")
+            for _ in range(9):
+                draft_id = "paused:" + str(uuid.uuid4())
+                self.assertEqual(self.request(f"/reports/drafts/{draft_id}", base, method="PUT", cookie=cookie)[0], 200)
+            self.assertEqual(self.request("/reports/drafts/new", base, method="PUT", cookie=cookie)[0], 409)
+            self.assertEqual(self.request(f"/reports/drafts/{paused}", method="DELETE", cookie=cookie)[0], 204)
+            self.assertEqual(len(self.request("/reports/drafts", method="GET", cookie=cookie)[1]), 9)
+            from reports.router import _finalizing_draft, _finish_draft
+            remaining = self.request("/reports/drafts", method="GET", cookie=cookie)[1][0]["id"]
+            row, refs = _finalizing_draft(self.db, self.user, remaining)
+            self.assertEqual(refs, set())
+            _finish_draft(self.db, self.user, row)
+            self.assertEqual(self.request(f"/reports/drafts/{remaining}", method="GET", cookie=cookie)[0], 404)
+            self.assertNotIn((self.user.id, remaining), objects)
     def test_shared_rate_limit(self):
         consume(self.db,"test","caller",1,60)
         with Session(self.engine) as second:

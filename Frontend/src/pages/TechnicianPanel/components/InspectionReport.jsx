@@ -136,7 +136,8 @@ export default function InspectionReport({ data, vehicleTitle, token, reportId, 
       const fileName = `${registrationNumber || vehicleTitle || "inspection-report"}${data.scanNumber === 2 ? "-Inspection Report 2" : ""}.pdf`
       const file = new File([blob], fileName, { type: "application/pdf" })
       const buyerName = [data.buyerFirstName, data.buyerLastName].filter(Boolean).join(" ")
-      const meta = { registrationNumber, vehicleTitle, buyerName, formData: data }
+      const meta = { registrationNumber, vehicleTitle, buyerName, formData: data,
+        draftId: draftOwner ? (draftId || (reportId ? `report:${reportId}` : "new")) : undefined }
       const onUploadProgress = (fraction) => setProgress(`uploading ${Math.min(100, Math.round(fraction * 100))}%`)
       const result = reportId
         ? await replaceReportPdf(token, reportId, file, meta, onUploadProgress)

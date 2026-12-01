@@ -72,9 +72,9 @@ def _offload_form_data(value, allowed=(), depth=0, user_id=None):
         if not decoded:
             if value.startswith("r2://") and "#" in value:
                 ref = _verified_attachment(value, user_id)
-                if not ref:
-                    raise HTTPException(400, "A photo upload has expired. Save the report again.")
-                return ref
+                if ref:
+                    return ref
+                return existing_reference(value, allowed)
             if value.startswith(("https://", "http://", "r2://", "javascript:", "data:")):
                 return existing_reference(value, allowed)
             return value
@@ -173,6 +173,7 @@ class ReportService:
         created_by: uuid.UUID | None = None,
         technician_name: str | None = None,
         form_data: dict[str, Any] | None = None,
+        allowed_refs=(),
     ):
         registration_number = report_identifier(registration_number, form_data)
         if file_name is not None:
@@ -186,7 +187,7 @@ class ReportService:
         content = validate_file(content, "application/pdf", get_settings().max_report_pdf_bytes)
         public_id = str(uuid.uuid4())
         url = upload_report_pdf(content, public_id)
-        form_data = _offload_form_data(form_data, user_id=self._actor_id()) if form_data else form_data
+        form_data = _offload_form_data(form_data, allowed_refs, user_id=self._actor_id()) if form_data else form_data
 
         report = self.repository.create(
             created_by=created_by,
@@ -211,6 +212,7 @@ class ReportService:
         technician_name: str | None = None,
         form_data: dict[str, Any] | None = None,
         current_user=None,
+        allowed_refs=(),
     ):
         self.require_editor(report, current_user)
         if report.status == STATUS_CHECKED:
@@ -230,7 +232,7 @@ class ReportService:
         content = validate_file(content, "application/pdf", get_settings().max_report_pdf_bytes)
         public_id = str(uuid.uuid4())
         url = upload_report_pdf(content, public_id)
-        form_data = _offload_form_data(form_data, old_form_urls, user_id=self._actor_id()) if form_data else form_data
+        form_data = _offload_form_data(form_data, old_form_urls | set(allowed_refs), user_id=self._actor_id()) if form_data else form_data
 
         if old_url and old_url != url:
             delete_report_pdf(old_url)

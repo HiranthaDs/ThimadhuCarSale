@@ -1,21 +1,26 @@
 import json
+import re
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
+from sqlalchemy import select, func
 from starlette.concurrency import run_in_threadpool
 from core.config import get_settings
 
 from auth.dependencies import require_owner, require_permission
 from auth.model import User
 from core.database import get_db
-from reports.model import REPORT_STATUSES, STATUS_CHECKED, STATUS_PENDING, InspectionReportFormSchema
+from reports.model import REPORT_STATUSES, STATUS_CHECKED, STATUS_PENDING, InspectionReportFormSchema, InspectionDraft
 from reports.schema import InspectionReportDetail, InspectionReportOut, InspectionReportStatusUpdate, InspectionReportUpdate
 from reports.service import LEGACY_COPY_SUFFIX, ReportService, approval_permission, is_scan2
 from reports.repository import ReportRepository
 from permissions.service import PermissionService
 from reports.schema import InspectionReportPair, ReportAttachmentRefs, ReportAttachmentUpload
+from reports.service import _offload_form_data, _collect_urls
+from core.r2_client import put_inspection_draft, get_inspection_draft, delete_inspection_draft, private_values
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -23,6 +28,100 @@ can_read = require_permission("reports.view", "reports2.view")
 can_write = require_permission("reports.create", "reports2.create")
 can_read_form = require_permission("reports.view", "reports2.view", "reports.create", "reports2.create", "reports.form.edit")
 can_edit_form = require_permission("reports.form.edit")
+
+
+def _draft_id(value: str) -> str:
+    if not re.fullmatch(r"(?:new|paused:[0-9a-f-]{36}|report:[0-9a-f-]{36})", value):
+        raise HTTPException(400, "Invalid inspection draft identifier.")
+    return value
+
+
+def _draft_time(value: datetime) -> str:
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+
+
+@router.get("/drafts")
+def list_drafts(db: Session = Depends(get_db), current_user: User = Depends(can_write)):
+    rows = db.scalars(select(InspectionDraft).where(InspectionDraft.user_id == current_user.id)
+                      .order_by(InspectionDraft.updated_at.desc())).all()
+    return [{"id": row.id, "reportId": str(row.report_id) if row.report_id else None,
+             "registrationNumber": row.registration_number, "scanNumber": row.scan_number,
+             "savedAt": _draft_time(row.updated_at)} for row in rows]
+
+
+@router.get("/drafts/{draft_id}")
+def get_draft(draft_id: str, db: Session = Depends(get_db), current_user: User = Depends(can_write)):
+    draft_id = _draft_id(draft_id)
+    row = db.get(InspectionDraft, (draft_id, current_user.id))
+    if not row:
+        raise HTTPException(404, "Inspection draft not found.")
+    value = json.loads(get_inspection_draft(current_user.id, draft_id))
+    return {"id": draft_id, "data": private_values(value["data"]), "sections": value["sections"],
+            "reportId": str(row.report_id) if row.report_id else None, "savedAt": _draft_time(row.updated_at)}
+
+
+@router.put("/drafts/{draft_id}")
+def save_draft(draft_id: str, payload: dict, db: Session = Depends(get_db), current_user: User = Depends(can_write)):
+    draft_id = _draft_id(draft_id)
+    if not isinstance(payload.get("data"), dict) or not isinstance(payload.get("sections"), list):
+        raise HTTPException(400, "Inspection answers and sections are required.")
+    source_id = _draft_id(payload["sourceId"]) if payload.get("sourceId") else None
+    try:
+        report_id = uuid.UUID(payload["reportId"]) if payload.get("reportId") else None
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Invalid report identifier.")
+    if report_id:
+        report = _get_report_or_404(ReportService(db, current_user), report_id)
+        ReportService(db, current_user).require_editor(report, current_user)
+        if report.status == STATUS_CHECKED:
+            raise HTTPException(403, "Approved reports cannot be edited.")
+    db.scalar(select(User).where(User.id == current_user.id).with_for_update().execution_options(populate_existing=True))
+    row = db.get(InspectionDraft, (draft_id, current_user.id))
+    source = db.get(InspectionDraft, (source_id, current_user.id)) if source_id and source_id != draft_id else None
+    if source and source.report_id != report_id:
+        raise HTTPException(409, "The source draft belongs to another report.")
+    count = db.scalar(select(func.count()).select_from(InspectionDraft).where(InspectionDraft.user_id == current_user.id))
+    if not row and count - (1 if source else 0) >= 10:
+        raise HTTPException(409, "You can keep up to 10 inspections in progress. Finish or remove one first.")
+    if row and row.report_id != report_id:
+        raise HTTPException(409, "This draft belongs to another report.")
+    allowed = set()
+    for old in (row, source):
+        if old:
+            _collect_urls(json.loads(get_inspection_draft(current_user.id, old.id))["data"], allowed)
+    if report_id:
+        _collect_urls(report.form_data, allowed)
+    data = _offload_form_data(payload["data"], allowed, user_id=current_user.id)
+    content = json.dumps({"data": data, "sections": payload["sections"]}).encode()
+    if len(content) > 16 * 1024 * 1024:
+        raise HTTPException(413, "Inspection answers are too large.")
+    put_inspection_draft(current_user.id, draft_id, content)
+    if not row:
+        row = InspectionDraft(id=draft_id, user_id=current_user.id)
+        db.add(row)
+    row.report_id = report_id
+    row.registration_number = str(data.get("registrationNumber") or "")[:60]
+    row.scan_number = 2 if data.get("scanNumber") == 2 else 1
+    row.updated_at = datetime.now(timezone.utc)
+    if source:
+        db.delete(source)
+    db.commit()
+    if source:
+        try:
+            delete_inspection_draft(current_user.id, source.id)
+        except Exception:
+            pass
+    return {"id": draft_id, "savedAt": _draft_time(row.updated_at), "data": private_values(data)}
+
+
+@router.delete("/drafts/{draft_id}", status_code=204)
+def remove_draft(draft_id: str, db: Session = Depends(get_db), current_user: User = Depends(can_write)):
+    draft_id = _draft_id(draft_id)
+    row = db.get(InspectionDraft, (draft_id, current_user.id))
+    delete_inspection_draft(current_user.id, draft_id)
+    if row:
+        db.delete(row)
+        db.commit()
 
 
 @router.get("/form-schema")
@@ -102,6 +201,28 @@ def _get_report_or_404(service: ReportService, report_id: uuid.UUID, lock=False)
     return report
 
 
+def _finalizing_draft(db: Session, user: User, draft_id: str | None, report_id=None):
+    if not draft_id:
+        return None, set()
+    draft_id = _draft_id(draft_id)
+    row = db.get(InspectionDraft, (draft_id, user.id))
+    if not row or row.report_id != report_id:
+        raise HTTPException(404, "Inspection draft not found.")
+    refs = set()
+    _collect_urls(json.loads(get_inspection_draft(user.id, draft_id))["data"], refs)
+    return row, refs
+
+
+def _finish_draft(db: Session, user: User, row):
+    if row:
+        db.delete(row)
+        db.commit()
+        try:
+            delete_inspection_draft(user.id, row.id)
+        except Exception:
+            pass
+
+
 @router.post("/attachments", response_model=ReportAttachmentRefs, status_code=status.HTTP_201_CREATED)
 def upload_report_attachments(
     payload: ReportAttachmentUpload,
@@ -123,6 +244,7 @@ async def upload_report_pdf(
     vehicle_title: str | None = Form(default=None, max_length=255),
     buyer_name: str | None = Form(default=None, max_length=255),
     form_data: UploadFile | None = File(default=None),
+    draft_id: str | None = Form(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("reports.create", "reports.upload", "reports2.view")),
 ):
@@ -154,6 +276,7 @@ async def upload_report_pdf(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are accepted.")
 
     parsed_form_data = await _parse_form_data(form_data)
+    draft, draft_refs = _finalizing_draft(db, current_user, draft_id)
     if current_user.role.value == "ceo" and inspection_number == 1 and parsed_form_data is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CEO access does not include PDF uploads.")
     if current_user.role.value == "admin" and (parsed_form_data is not None or not file_name):
@@ -172,7 +295,9 @@ async def upload_report_pdf(
         created_by=current_user.id,
         technician_name=current_user.full_name,
         form_data=parsed_form_data,
+        allowed_refs=draft_refs,
     )
+    _finish_draft(db, current_user, draft)
     return _to_out(report, request, service)
 
 
@@ -202,6 +327,7 @@ async def replace_report_pdf(
     vehicle_title: str | None = Form(default=None, max_length=255),
     buyer_name: str | None = Form(default=None, max_length=255),
     form_data: UploadFile | None = File(default=None),
+    draft_id: str | None = Form(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(can_write),
 ):
@@ -212,6 +338,7 @@ async def replace_report_pdf(
     report = await run_in_threadpool(_get_report_or_404, service, report_id, True)
     service.require_editor(report, current_user)
     parsed_form_data = await _parse_form_data(form_data)
+    draft, draft_refs = _finalizing_draft(db, current_user, draft_id, report_id)
 
     content = await file.read(get_settings().max_report_pdf_bytes + 1)
     if len(content) > get_settings().max_report_pdf_bytes:
@@ -226,9 +353,11 @@ async def replace_report_pdf(
             technician_name=current_user.full_name,
             form_data=parsed_form_data,
             current_user=current_user,
+            allowed_refs=draft_refs,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    _finish_draft(db, current_user, draft)
     return _to_out(report, request, service)
 
 
