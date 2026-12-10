@@ -170,7 +170,7 @@ export function paginateForPdf(root, pageH) {
 export function imagesLoaded(root) {
   return Promise.all(
     Array.from(root.querySelectorAll("img")).map((img) =>
-      img.complete && img.naturalWidth > 0
+      img.complete
         ? null
         : new Promise((resolve) => {
             img.addEventListener("load", resolve, { once: true })

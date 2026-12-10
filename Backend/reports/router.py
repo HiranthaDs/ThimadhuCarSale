@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import uuid
@@ -18,9 +19,10 @@ from reports.schema import InspectionReportDetail, InspectionReportOut, Inspecti
 from reports.service import LEGACY_COPY_SUFFIX, ReportService, approval_permission, is_scan2
 from reports.repository import ReportRepository
 from permissions.service import PermissionService
-from reports.schema import InspectionReportPair, ReportAttachmentRefs, ReportAttachmentUpload
+from reports.schema import InspectionReportPair, ReportAttachmentRefs, ReportAttachmentUpload, ReportPdfImages
 from reports.service import _offload_form_data, _collect_urls
-from core.r2_client import put_inspection_draft, get_inspection_draft, delete_inspection_draft, private_values
+from core.r2_client import put_inspection_draft, get_inspection_draft, delete_inspection_draft, private_values, canonical_url, get_form_attachment_image
+from reports.service import _verified_attachment
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -232,6 +234,38 @@ def upload_report_attachments(
     """Photos go up in small batches before the report is saved, so the save
     request itself stays small however many photos the report has."""
     return {"refs": ReportService(db, current_user).upload_attachments(payload.files)}
+
+
+@router.post("/pdf-images")
+def get_pdf_images(
+    payload: ReportPdfImages,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(can_read_form),
+):
+    """Return only images belonging to this user's report or cloud draft.
+
+    R2 signed URLs display in <img> but R2 has no canvas CORS policy, so
+    html2canvas needs same-origin image data to include them in a PDF.
+    """
+    allowed: set[str] = set()
+    if payload.report_id:
+        report = _get_report_or_404(ReportService(db, current_user), payload.report_id)
+        if report.created_by != current_user.id and not ({"reports.view", "reports2.view"} & PermissionService(db).for_user(current_user)):
+            raise HTTPException(403, "Inspection report access is required.")
+        _collect_urls(report.form_data, allowed)
+    if payload.draft_id:
+        draft = db.get(InspectionDraft, (_draft_id(payload.draft_id), current_user.id))
+        if draft:
+            _collect_urls(json.loads(get_inspection_draft(current_user.id, draft.id))["data"], allowed)
+    canonical_allowed = {canonical_url(ref) for ref in allowed}
+    result = []
+    for ref in payload.refs:
+        canonical = canonical_url(ref)
+        if canonical not in canonical_allowed and _verified_attachment(ref, current_user.id) != canonical:
+            raise HTTPException(403, "Inspection image is not part of this report or draft.")
+        content_type, content = get_form_attachment_image(canonical)
+        result.append(f"data:{content_type};base64,{base64.b64encode(content).decode('ascii')}")
+    return {"images": result}
 
 
 @router.post("/pdf", response_model=InspectionReportOut, status_code=status.HTTP_201_CREATED)

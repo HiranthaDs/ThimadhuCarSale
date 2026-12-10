@@ -470,6 +470,23 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(body[0]["copy"]["id"],str(copy.id))
 
+    def test_pdf_images_only_include_report_attachments(self):
+        report=InspectionReport(created_by=self.user.id,registration_number="ABC-123",
+                                url="r2://reports/report.pdf",
+                                form_data={"front":["r2://reports/form-attachments/front.jpg"]})
+        self.db.add(report);self.db.commit()
+        cookie=self.login()
+        payload={"report_id":str(report.id),"refs":["r2://reports/form-attachments/front.jpg"]}
+        with patch("reports.router.get_form_attachment_image",return_value=("image/jpeg",b"photo")) as read_image:
+            status,body,_=self.request("/reports/pdf-images",payload,cookie=cookie)
+            self.assertEqual(status,200)
+            self.assertEqual(body["images"],["data:image/jpeg;base64,cGhvdG8="])
+            read_image.assert_called_once_with("r2://reports/form-attachments/front.jpg")
+        payload["refs"]=["r2://reports/form-attachments/other.jpg"]
+        with patch("reports.router.get_form_attachment_image") as read_image:
+            self.assertEqual(self.request("/reports/pdf-images",payload,cookie=cookie)[0],403)
+            read_image.assert_not_called()
+
     def test_chunked_request_body_is_bounded(self):
         app=FastAPI();app.add_middleware(BodySizeLimitMiddleware,max_bytes=10)
         @app.post("/body")

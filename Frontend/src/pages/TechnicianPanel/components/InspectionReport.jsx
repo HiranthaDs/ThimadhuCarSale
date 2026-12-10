@@ -95,6 +95,8 @@ export default function InspectionReport({ data, vehicleTitle, token, reportId, 
       // Margins leave room for the header and footer drawn on every page
       // below; the in-DOM .ir-header is only for on-screen viewing and Print.
       const pdf = await renderReportPdf(pageRef.current, {
+        reportId,
+        draftId,
         onProgress: (page, total) => setProgress(`preparing PDF, page ${page} of ${total} — ${Math.round((page / total) * 100)}%`),
       })
 

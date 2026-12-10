@@ -8,6 +8,7 @@
 // small canvas. Only the photos on the page being drawn are loaded, so memory
 // stays flat however many pages and photos the report has.
 import { PDF_MARGIN, PDF_SCALE, imagesLoaded, paginateForPdf, pdfPageGeometry } from "./paginateReport"
+import { getReportPdfImages } from "../../../api/reports"
 
 const JPEG_QUALITY = 0.85
 const BLANK_IMAGE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -34,7 +35,7 @@ const PDF_CSS = `
 `
 
 // Returns a jsPDF document with one image per page; the caller adds headers/footers.
-export async function renderReportPdf(sourceEl, { onProgress } = {}) {
+export async function renderReportPdf(sourceEl, { onProgress, reportId, draftId } = {}) {
   const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import("html2canvas"), import("jspdf")])
   const { widthPx, pagePx } = pdfPageGeometry()
 
@@ -50,8 +51,22 @@ export async function renderReportPdf(sourceEl, { onProgress } = {}) {
   document.body.appendChild(host)
 
   try {
+    // R2 images can display in <img> but cannot be copied into a browser
+    // canvas without bucket CORS. Resolve authorized images via our API.
+    const remoteImages = Array.from(work.querySelectorAll("img")).filter((img) => {
+      const src = img.getAttribute("src") || ""
+      return src.startsWith("https://") && new URL(src).origin !== window.location.origin
+    })
+    if (remoteImages.length) {
+      const refs = [...new Set(remoteImages.map((img) => img.src))]
+      const resolved = await getReportPdfImages(refs, reportId, draftId)
+      const sources = new Map(refs.map((ref, index) => [ref, resolved[index]]))
+      remoteImages.forEach((img) => { img.src = sources.get(img.src) })
+    }
     if (document.fonts?.ready) await document.fonts.ready
     await imagesLoaded(work)
+    const broken = Array.from(work.querySelectorAll("img")).find((img) => !img.naturalWidth)
+    if (broken) throw new Error(`Could not load report image: ${broken.alt || "photo"}. Please reopen the report and try again.`)
     paginateForPdf(host, pagePx)
 
     // Pin every photo's box, then note which page(s) it sits on, so photos can

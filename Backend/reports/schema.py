@@ -63,3 +63,9 @@ class ReportAttachmentUpload(BaseModel):
 
 class ReportAttachmentRefs(BaseModel):
     refs: list[str]
+
+
+class ReportPdfImages(BaseModel):
+    refs: list[str] = Field(min_length=1, max_length=10)
+    report_id: uuid.UUID | None = None
+    draft_id: str | None = None

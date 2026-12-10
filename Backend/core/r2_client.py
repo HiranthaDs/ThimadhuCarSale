@@ -231,6 +231,25 @@ def canonical_url(value: str) -> str:
     return "r2://" + ("reports" if bucket == REPORTS_BUCKET else "blacklist") + "/" + key
 
 
+def get_form_attachment_image(value: str) -> tuple[str, bytes]:
+    """Read an authorized inspection image for embedding in a browser PDF."""
+    reference = storage_reference(value)
+    if not reference or reference[0] != REPORTS_BUCKET or not reference[1].startswith("form-attachments/"):
+        raise HTTPException(400, "Invalid inspection image reference.")
+    response = _client.get_object(Bucket=reference[0], Key=reference[1])
+    body = response["Body"]
+    try:
+        content = body.read(_settings.max_file_bytes + 1)
+    finally:
+        body.close()
+    if len(content) > _settings.max_file_bytes:
+        raise HTTPException(413, "Inspection image exceeds the file limit.")
+    content_type = response.get("ContentType", "").split(";", 1)[0].lower()
+    if content_type not in ("image/jpeg", "image/png", "image/webp"):
+        raise HTTPException(400, "Inspection attachment is not an image.")
+    return content_type, content
+
+
 def private_url(value):
     reference = storage_reference(value)
     if not reference:

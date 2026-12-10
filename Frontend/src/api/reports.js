@@ -4,6 +4,18 @@ export function getReportFormSchema() {
   return apiRequest("/reports/form-schema")
 }
 
+export async function getReportPdfImages(refs, reportId, draftId) {
+  const images = []
+  for (let i = 0; i < refs.length; i += 10) {
+    const result = await apiRequest("/reports/pdf-images", {
+      method: "POST",
+      body: { refs: refs.slice(i, i + 10), report_id: reportId || null, draft_id: draftId || null },
+    })
+    images.push(...result.images)
+  }
+  return images
+}
+
 export function saveReportFormSchema(sections) {
   return apiRequest("/reports/form-schema", { method: "PUT", body: { sections } }).then((result) => {
     window.dispatchEvent(new CustomEvent("thimadu:report-form-schema-changed"))
