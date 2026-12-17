@@ -84,6 +84,7 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
     setEditingReportId(null)
     setReportData(null)
     setActiveDraftId("new")
+    setInProgressOpen(true)
   }
 
   async function handleEditReport(report) {
@@ -231,10 +232,16 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
           reportId={editingReportId}
           draftOwner={draftOwner}
           draftId={activeDraftId}
-          onClose={() => {
+          onClose={({ saved }) => {
+            if (!saved) {
+              setShowForm(true)
+              return
+            }
             setReportData(null)
             setEditingReportId(null)
+            setUploadRevision((value) => value + 1)
           }}
+          onSaved={() => setUploadRevision((value) => value + 1)}
           onPrint={() => window.print()}
         />
       )}

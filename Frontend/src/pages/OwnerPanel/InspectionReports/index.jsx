@@ -173,7 +173,11 @@ export default function InspectionReports({ token, draftOwner, onPaused, canRevi
         draftOwner={draftOwner}
         draftId={`report:${fullEditId}`}
         onSaved={loadReports}
-        onClose={() => {
+        onClose={({ saved }) => {
+          if (!saved) {
+            setReportData(null)
+            return
+          }
           closeFullEdit()
           loadReports()
         }}

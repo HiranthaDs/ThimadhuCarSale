@@ -124,7 +124,8 @@ export default function InspectionReports2({ token, draftOwner, canCreate = true
   }
 
   if (editingId && formData && !reportData) {
-    return <InspectionForm initialData={formData} draftOwner={draftOwner} draftId={`report:${editingId}`} onClose={closeEditor} onSubmit={setReportData} />
+    return <InspectionForm initialData={formData} draftOwner={draftOwner} draftId={`report:${editingId}`}
+      onClose={closeEditor} onPause={closeEditor} onSubmit={setReportData} />
   }
 
   if (editingId && reportData) {
@@ -138,7 +139,11 @@ export default function InspectionReports2({ token, draftOwner, canCreate = true
         draftOwner={draftOwner}
         draftId={`report:${editingId}`}
         onSaved={loadReports}
-        onClose={() => {
+        onClose={({ saved }) => {
+          if (!saved) {
+            setReportData(null)
+            return
+          }
           // Same as Scan 1: once generated, go back to the Inspection Report 2 list, not the form.
           closeEditor()
           loadReports()

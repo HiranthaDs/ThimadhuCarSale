@@ -13,13 +13,13 @@ export function registerDiscardTask(task) {
   return () => discardTasks.delete(task)
 }
 
-async function discardOpenForms() {
+async function discardOpenForms({ preserveInspectionDrafts = false } = {}) {
   try {
     await Promise.all([...discardTasks].map((task) => task()))
   } catch {
     return false
   }
-  window.dispatchEvent(new Event("thimadu:discard-unsaved"))
+  window.dispatchEvent(new CustomEvent("thimadu:discard-unsaved", { detail: { preserveInspectionDrafts } }))
   dirtyForms.clear()
   notifyDirtyForms()
   return true
@@ -49,46 +49,46 @@ export function useUnsavedChanges(isDirty, label) {
 export async function confirmDiscard() {
   if (dirtyForms.size === 0) return true
   const label = [...dirtyForms.values()][0]
+  const inspection = label === "inspection report"
   const discard = await confirmDialog({
-    title: `Discard this ${label}?`,
-    message: label === "inspection report"
-      ? "Unsaved changes on this device will be lost. The last cloud save will remain in Archived Inspections."
+    title: inspection ? "Save inspection to In Progress?" : `Discard this ${label}?`,
+    message: inspection ? "Your current answers will be saved before leaving this form."
       : "Everything you've entered will be lost.",
-    confirmLabel: "Discard",
+    confirmLabel: inspection ? "Save to In Progress" : "Discard",
     cancelLabel: "Keep editing",
-    danger: true,
+    danger: !inspection,
   })
-  return discard ? discardOpenForms() : false
+  return discard ? discardOpenForms({ preserveInspectionDrafts: inspection }) : false
 }
 
 // The form's ✕ button: always asks, even before anything has been entered.
 export async function confirmCloseForm(label) {
   const unsaved = dirtyForms.size > 0
+  const inspection = label === "inspection report"
   const close = await confirmDialog({
-    title: `Close this ${label}?`,
-    message: unsaved
-      ? label === "inspection report"
-        ? "Unsaved changes on this device will be lost. The last cloud save will remain in Archived Inspections."
-        : "Everything you've entered will be lost."
-      : "You can open it again at any time.",
-    confirmLabel: "Close",
+    title: inspection ? "Save inspection to In Progress?" : `Close this ${label}?`,
+    message: inspection ? "Your current answers will be saved before leaving this form."
+      : unsaved ? "Everything you've entered will be lost." : "You can open it again at any time.",
+    confirmLabel: inspection ? "Save to In Progress" : "Close",
     cancelLabel: "Keep editing",
-    danger: unsaved,
+    danger: unsaved && !inspection,
   })
-  return close ? discardOpenForms() : false
+  return close ? discardOpenForms({ preserveInspectionDrafts: inspection }) : false
 }
 
 // Logging out: always asks, and warns about unsaved entries in the same popup.
 export async function confirmLogout() {
   const unsaved = dirtyForms.size > 0
+  const inspectionOpen = [...dirtyForms.values()].includes("inspection report")
   const logout = await confirmDialog({
     title: "Are you sure you want to log out?",
     message: unsaved
-      ? "You have unsaved entries in an open form. They will be lost."
+      ? inspectionOpen ? "Your open inspection will be saved to In Progress before logout."
+        : "You have unsaved entries in an open form. They will be lost."
       : "You'll need to sign in again to continue.",
     confirmLabel: "Log out",
     cancelLabel: "Cancel",
     danger: unsaved,
   })
-  return logout ? discardOpenForms() : false
+  return logout ? discardOpenForms({ preserveInspectionDrafts: inspectionOpen }) : false
 }

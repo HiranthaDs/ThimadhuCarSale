@@ -105,6 +105,7 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
     setReportData(null)
     setEditingReportId(null)
     setEditingData(null)
+    setInProgressOpen(true)
   }
 
   async function resumeInspection(item) {
@@ -371,7 +372,15 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
           draftOwner={draftOwner}
           reportId={editingReportId}
           draftId={activeDraftId}
-          onClose={() => setReportData(null)}
+          onClose={({ saved }) => {
+            if (!saved) {
+              setShowReportForm(true)
+              return
+            }
+            setReportData(null)
+            setUploadRevision((value) => value + 1)
+          }}
+          onSaved={() => setUploadRevision((value) => value + 1)}
           onPrint={() => window.print()}
         />
       )}

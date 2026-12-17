@@ -1,14 +1,14 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import DatePicker from "../../../components/DatePicker"
 import GroupedNumberInput from "../../../components/GroupedNumberInput"
 import CameraButton from "../../../components/CameraCapture"
-import { confirmCloseForm, confirmDiscard, registerDiscardTask, useUnsavedChanges } from "../../../components/unsavedChanges"
+import { confirmCloseForm, registerDiscardTask, useUnsavedChanges } from "../../../components/unsavedChanges"
 import { compressImage, fileToDataUrl, prepareUpload } from "../../../utils/image"
 import carDiagram from "../../../assets/car-diagram.png"
-import { MAX_PHOTOS_PER_FIELD, SECTIONS, STATUS_OPTIONS, buildInitialData, isFieldVisible, toPhotoList, withDefaults } from "./inspectionSchema"
+import { MAX_PHOTOS_PER_FIELD, SECTIONS, STATUS_OPTIONS, isFieldVisible, toPhotoList, withDefaults } from "./inspectionSchema"
 import { getReportFormSchema } from "../../../api/reports"
 import { clearLocalDraft, pauseInspection, readLocalDraft, saveLocalDraft } from "../../../components/localDraft"
-import { deleteCloudDraft, forgetUploadedAttachments, getCloudDraft, saveCloudDraft } from "../../../api/reports"
+import { forgetUploadedAttachments, getCloudDraft, saveCloudDraft } from "../../../api/reports"
 
 function MultiPhotoField({ field, value, onChange }) {
   const { key, label } = field
@@ -670,17 +670,50 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
   const cloudVersionRef = useRef(0)
   const cloudSyncedDataRef = useRef(null)
   const cloudRetryTimerRef = useRef(null)
+  const pausePromiseRef = useRef(null)
   const draftKey = draftOwner ? `${draftOwner}:inspection:${draftId}` : null
   const formId = useId()
   useUnsavedChanges(dirty, "inspection report")
+
+  const saveToInProgress = useCallback(() => {
+    if (pausePromiseRef.current) return pausePromiseRef.current
+    const latest = latestRef.current
+    if (!draftOwner || !draftKey || !latest?.draftReady || !schemaLoaded) {
+      return Promise.reject(new Error("The inspection is still loading. Please try again."))
+    }
+    setPausing(true)
+    setDraftError("")
+    const work = (async () => {
+      const reportId = draftMetaRef.current.reportId || (draftId.startsWith("report:") ? draftId.slice(7) : null)
+      const nextDraftId = draftId === "new" ? `paused:${crypto.randomUUID()}` : draftId
+      const targetKey = `${draftOwner}:inspection:${nextDraftId}`
+      const saved = await saveCloudDraft(nextDraftId, latest.data, latest.sections, reportId,
+        draftId === nextDraftId ? null : draftId)
+      forgetUploadedAttachments(latest.data)
+      await pauseInspection(draftOwner, draftKey, targetKey, { data: saved.data, sections: latest.sections, reportId,
+        cloudSynced: true, savedAt: new Date(saved.savedAt).getTime() })
+        .catch(() => clearLocalDraft(draftKey).catch(() => {}))
+      if (latestRef.current) latestRef.current.dirty = false
+      setDirty(false)
+      return saved
+    })()
+    pausePromiseRef.current = work.finally(() => {
+      pausePromiseRef.current = null
+      setPausing(false)
+    })
+    return pausePromiseRef.current
+  }, [draftOwner, draftKey, draftId, schemaLoaded])
+
   useEffect(() => registerDiscardTask(async () => {
+    if (!latestRef.current?.dirty) return
     try {
-      await deleteCloudDraft(draftId)
+      await saveToInProgress()
+      onPause?.()
     } catch (err) {
-      setDraftError(`Could not discard the cloud draft: ${err.message}`)
+      setDraftError(`Could not save this inspection to In Progress: ${err.message}`)
       throw err
     }
-  }), [draftId])
+  }), [saveToInProgress, onPause])
 
   useEffect(() => {
     if (!draftKey) return
@@ -759,7 +792,8 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
         }
       }
     }
-    const discard = () => {
+    const discard = (event) => {
+      if (event.detail?.preserveInspectionDrafts) return
       if (latestRef.current) latestRef.current.dirty = false
       clearLocalDraft(draftKey).catch(() => {})
     }
@@ -810,33 +844,13 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
     if (await confirmCloseForm("inspection report")) onClose()
   }
 
-  async function handleReset() {
-    if (!(await confirmDiscard())) return
-    setData({ ...buildInitialData(sections), scanNumber: data.scanNumber })
-    setDirty(false)
-    setRestored(false)
-  }
-
   async function handlePause() {
     if (!draftOwner || !draftReady || !schemaLoaded || pausing) return
-    setPausing(true)
-    setDraftError("")
-    const reportId = draftMetaRef.current.reportId || (draftId.startsWith("report:") ? draftId.slice(7) : null)
-    const nextDraftId = draftId === "new" ? `paused:${crypto.randomUUID()}` : draftId
-    const targetKey = `${draftOwner}:inspection:${nextDraftId}`
     try {
-      const saved = await saveCloudDraft(nextDraftId, data, sections, reportId, draftId === nextDraftId ? null : draftId)
-      forgetUploadedAttachments(data)
-      await pauseInspection(draftOwner, draftKey, targetKey, { data: saved.data, sections, reportId,
-        cloudSynced: true, savedAt: new Date(saved.savedAt).getTime() })
-        .catch(() => clearLocalDraft(draftKey).catch(() => {}))
-      if (latestRef.current) latestRef.current.dirty = false
-      setDirty(false)
+      await saveToInProgress()
       onPause?.()
     } catch (err) {
       setDraftError(err.message || "Could not pause this inspection.")
-    } finally {
-      setPausing(false)
     }
   }
 
@@ -902,9 +916,6 @@ export default function InspectionForm({ onClose, onSubmit, onPause, initialData
         ))}
 
         <div className="tp-form-actions">
-          <button type="button" className="tp-form-btn tp-form-btn-secondary" onClick={handleReset}>
-            Reset
-          </button>
           <button type="submit" disabled={!draftReady} className="tp-form-btn tp-form-btn-primary">
             Generate Report
           </button>

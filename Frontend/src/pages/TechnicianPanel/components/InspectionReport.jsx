@@ -164,8 +164,10 @@ export default function InspectionReport({ data, vehicleTitle, token, reportId, 
   return (
     <div className="ir-overlay">
       <div className="ir-toolbar no-print">
-        <button type="button" className="tp-form-btn tp-form-btn-secondary" onClick={onClose}>
-          Back to Editing
+        <button type="button" className="tp-form-btn tp-form-btn-secondary"
+          disabled={uploading || (!uploadedUrl && !uploadError)}
+          onClick={() => onClose?.({ saved: Boolean(uploadedUrl) })}>
+          {uploadedUrl ? "Close Preview" : "Back to Editing"}
         </button>
         <button type="button" className="tp-form-btn tp-form-btn-primary" onClick={onPrint}>
           Print / Save as PDF
