@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -14,17 +15,18 @@ from core.config import get_settings
 from auth.dependencies import require_owner, require_permission
 from auth.model import User
 from core.database import get_db
-from reports.model import REPORT_STATUSES, STATUS_CHECKED, STATUS_PENDING, InspectionReportFormSchema, InspectionDraft
+from reports.model import REPORT_STATUSES, STATUS_CHECKED, STATUS_PENDING, InspectionReport, InspectionReportFormSchema, InspectionDraft, InspectionDraftHistory
 from reports.schema import InspectionReportDetail, InspectionReportOut, InspectionReportStatusUpdate, InspectionReportUpdate
 from reports.service import LEGACY_COPY_SUFFIX, ReportService, approval_permission, is_scan2
 from reports.repository import ReportRepository
 from permissions.service import PermissionService
 from reports.schema import InspectionReportPair, ReportAttachmentRefs, ReportAttachmentUpload, ReportPdfImages
 from reports.service import _offload_form_data, _collect_urls
-from core.r2_client import put_inspection_draft, get_inspection_draft, delete_inspection_draft, private_values, canonical_url, get_form_attachment_image
+from core.r2_client import put_inspection_draft, get_inspection_draft, put_inspection_draft_snapshot, get_inspection_draft_snapshot, private_values, canonical_url, get_form_attachment_image
 from reports.service import _verified_attachment
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+logger = logging.getLogger(__name__)
 
 can_read = require_permission("reports.view", "reports2.view")
 can_write = require_permission("reports.create", "reports2.create")
@@ -40,6 +42,114 @@ def _draft_id(value: str) -> str:
 
 def _draft_time(value: datetime) -> str:
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+
+
+def _record_draft_history(db: Session, user_id, draft_id: str, content: bytes, *, event: str,
+                          report_id=None, registration_number=None, scan_number=1,
+                          source_history_id=None):
+    snapshot_id = uuid.uuid4()
+    key = put_inspection_draft_snapshot(user_id, snapshot_id, content) if event != "saved" else None
+    entry = InspectionDraftHistory(id=snapshot_id, user_id=user_id, draft_id=draft_id,
+                                   report_id=report_id, registration_number=registration_number,
+                                   scan_number=scan_number, event=event, storage_key=key,
+                                   source_history_id=source_history_id)
+    db.add(entry)
+    return entry
+
+
+@router.get("/draft-history/all")
+def list_all_draft_history(limit: int = Query(default=50, ge=1, le=200),
+                           offset: int = Query(default=0, ge=0, le=100000),
+                           db: Session = Depends(get_db), current_user: User = Depends(require_owner)):
+    rows = db.execute(select(InspectionDraftHistory, User.full_name)
+                      .join(User, User.id == InspectionDraftHistory.user_id)
+                      .order_by(InspectionDraftHistory.created_at.desc(), InspectionDraftHistory.id.desc())
+                      .limit(limit).offset(offset)).all()
+    return [{"id": str(row.id), "userName": full_name, "draftId": row.draft_id,
+             "registrationNumber": row.registration_number, "event": row.event,
+             "savedAt": _draft_time(row.created_at)} for row, full_name in rows]
+
+
+@router.get("/draft-history")
+def list_draft_history(event: str | None = Query(default=None, pattern="^(saved|moved|removed|completed|restored)$"),
+                       limit: int = Query(default=100, ge=1, le=200),
+                       offset: int = Query(default=0, ge=0, le=100000),
+                       db: Session = Depends(get_db), current_user: User = Depends(can_write)):
+    stmt = select(InspectionDraftHistory).where(InspectionDraftHistory.user_id == current_user.id)
+    if event:
+        stmt = stmt.where(InspectionDraftHistory.event == event)
+    rows = db.scalars(stmt.order_by(InspectionDraftHistory.created_at.desc(), InspectionDraftHistory.id.desc())
+                      .limit(limit).offset(offset)).all()
+    restored_ids = set(db.scalars(select(InspectionDraftHistory.source_history_id).where(
+        InspectionDraftHistory.user_id == current_user.id,
+        InspectionDraftHistory.source_history_id.in_([row.id for row in rows])))) if rows else set()
+    return [{"id": str(row.id), "draftId": row.draft_id, "event": row.event,
+             "reportId": str(row.report_id) if row.report_id else None,
+             "registrationNumber": row.registration_number, "scanNumber": row.scan_number,
+             "savedAt": _draft_time(row.created_at), "restored": row.id in restored_ids} for row in rows]
+
+
+@router.get("/draft-history/{history_id}")
+def get_draft_history(history_id: uuid.UUID, db: Session = Depends(get_db),
+                      current_user: User = Depends(can_write)):
+    entry = db.get(InspectionDraftHistory, history_id)
+    if not entry or entry.user_id != current_user.id:
+        raise HTTPException(404, "Inspection draft history not found.")
+    if not entry.storage_key:
+        raise HTTPException(409, "This save event has no separate snapshot.")
+    value = json.loads(get_inspection_draft_snapshot(current_user.id, entry.storage_key))
+    return {"id": str(entry.id), "draftId": entry.draft_id, "event": entry.event,
+            "reportId": str(entry.report_id) if entry.report_id else None,
+            "savedAt": _draft_time(entry.created_at), "data": private_values(value["data"]),
+            "sections": value["sections"]}
+
+
+@router.post("/draft-history/{history_id}/restore")
+def restore_draft_history(history_id: uuid.UUID, db: Session = Depends(get_db),
+                          current_user: User = Depends(can_write)):
+    entry = db.get(InspectionDraftHistory, history_id)
+    if not entry or entry.user_id != current_user.id:
+        raise HTTPException(404, "Inspection draft history not found.")
+    if entry.event != "removed":
+        raise HTTPException(409, "Only removed inspections can be restored here.")
+    if not entry.storage_key:
+        raise HTTPException(409, "This inspection has no saved snapshot.")
+    if db.scalar(select(InspectionDraftHistory.id).where(
+        InspectionDraftHistory.user_id == current_user.id,
+        InspectionDraftHistory.source_history_id == entry.id)):
+        raise HTTPException(409, "This inspection has already been restored.")
+    db.scalar(select(User).where(User.id == current_user.id).with_for_update().execution_options(populate_existing=True))
+    count = db.scalar(select(func.count()).select_from(InspectionDraft).where(InspectionDraft.user_id == current_user.id))
+    if count >= 10:
+        raise HTTPException(409, "You can keep up to 10 inspections in progress. Finish or remove one first.")
+    content = get_inspection_draft_snapshot(current_user.id, entry.storage_key)
+    value = json.loads(content)
+    if not isinstance(value.get("data"), dict) or not isinstance(value.get("sections"), list):
+        raise HTTPException(409, "The saved draft snapshot is invalid.")
+    restored_report_id = None
+    if entry.report_id:
+        report = db.get(InspectionReport, entry.report_id)
+        if report and report.status != STATUS_CHECKED:
+            try:
+                ReportService(db, current_user).require_editor(report, current_user)
+                restored_report_id = report.id
+            except HTTPException:
+                pass
+    draft_id = f"paused:{uuid.uuid4()}"
+    now = datetime.now(timezone.utc)
+    row = InspectionDraft(id=draft_id, user_id=current_user.id, report_id=restored_report_id,
+                          registration_number=entry.registration_number,
+                          scan_number=entry.scan_number, updated_at=now)
+    db.add(row)
+    _record_draft_history(db, current_user.id, draft_id, content, event="restored",
+                          report_id=restored_report_id, registration_number=row.registration_number,
+                          scan_number=row.scan_number,
+                          source_history_id=entry.id)
+    put_inspection_draft(current_user.id, draft_id, content)
+    db.commit()
+    return {"id": draft_id, "reportId": str(restored_report_id) if restored_report_id else None,
+            "registrationNumber": row.registration_number,
+            "scanNumber": row.scan_number, "savedAt": _draft_time(now)}
 
 
 @router.get("/drafts")
@@ -97,7 +207,6 @@ def save_draft(draft_id: str, payload: dict, db: Session = Depends(get_db), curr
     content = json.dumps({"data": data, "sections": payload["sections"]}).encode()
     if len(content) > 16 * 1024 * 1024:
         raise HTTPException(413, "Inspection answers are too large.")
-    put_inspection_draft(current_user.id, draft_id, content)
     if not row:
         row = InspectionDraft(id=draft_id, user_id=current_user.id)
         db.add(row)
@@ -105,14 +214,17 @@ def save_draft(draft_id: str, payload: dict, db: Session = Depends(get_db), curr
     row.registration_number = str(data.get("registrationNumber") or "")[:60]
     row.scan_number = 2 if data.get("scanNumber") == 2 else 1
     row.updated_at = datetime.now(timezone.utc)
+    _record_draft_history(db, current_user.id, draft_id, content, event="saved",
+                          report_id=report_id, registration_number=row.registration_number,
+                          scan_number=row.scan_number)
+    put_inspection_draft(current_user.id, draft_id, content)
     if source:
+        source_content = get_inspection_draft(current_user.id, source.id)
+        _record_draft_history(db, current_user.id, source.id, source_content, event="moved",
+                              report_id=source.report_id, registration_number=source.registration_number,
+                              scan_number=source.scan_number)
         db.delete(source)
     db.commit()
-    if source:
-        try:
-            delete_inspection_draft(current_user.id, source.id)
-        except Exception:
-            pass
     return {"id": draft_id, "savedAt": _draft_time(row.updated_at), "data": private_values(data)}
 
 
@@ -120,8 +232,11 @@ def save_draft(draft_id: str, payload: dict, db: Session = Depends(get_db), curr
 def remove_draft(draft_id: str, db: Session = Depends(get_db), current_user: User = Depends(can_write)):
     draft_id = _draft_id(draft_id)
     row = db.get(InspectionDraft, (draft_id, current_user.id))
-    delete_inspection_draft(current_user.id, draft_id)
     if row:
+        content = get_inspection_draft(current_user.id, draft_id)
+        _record_draft_history(db, current_user.id, draft_id, content, event="removed",
+                              report_id=row.report_id, registration_number=row.registration_number,
+                              scan_number=row.scan_number)
         db.delete(row)
         db.commit()
 
@@ -215,14 +330,22 @@ def _finalizing_draft(db: Session, user: User, draft_id: str | None, report_id=N
     return row, refs
 
 
-def _finish_draft(db: Session, user: User, row):
+def _finish_draft(db: Session, user: User, row, completed_report_id=None):
     if row:
+        try:
+            content = get_inspection_draft(user.id, row.id)
+            _record_draft_history(db, user.id, row.id, content, event="completed",
+                                  report_id=completed_report_id or row.report_id,
+                                  registration_number=row.registration_number,
+                                  scan_number=row.scan_number)
+        except Exception:
+            # A successful report must not erase the only recoverable draft if
+            # archival storage is unavailable. The active draft can be retried.
+            logger.exception("Could not archive completed inspection draft %s", row.id)
+            db.rollback()
+            return
         db.delete(row)
         db.commit()
-        try:
-            delete_inspection_draft(user.id, row.id)
-        except Exception:
-            pass
 
 
 @router.post("/attachments", response_model=ReportAttachmentRefs, status_code=status.HTTP_201_CREATED)
@@ -331,7 +454,7 @@ async def upload_report_pdf(
         form_data=parsed_form_data,
         allowed_refs=draft_refs,
     )
-    _finish_draft(db, current_user, draft)
+    _finish_draft(db, current_user, draft, report.id)
     return _to_out(report, request, service)
 
 
@@ -391,7 +514,7 @@ async def replace_report_pdf(
         )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
-    _finish_draft(db, current_user, draft)
+    _finish_draft(db, current_user, draft, report.id)
     return _to_out(report, request, service)
 
 

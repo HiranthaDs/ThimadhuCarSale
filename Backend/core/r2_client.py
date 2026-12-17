@@ -166,8 +166,22 @@ def get_inspection_draft(user_id, draft_id: str) -> bytes:
     return content
 
 
-def delete_inspection_draft(user_id, draft_id: str) -> None:
-    _delete(REPORTS_BUCKET, f"{DRAFT_PREFIX}/{user_id}/{draft_id}.json")
+def put_inspection_draft_snapshot(user_id, snapshot_id, content: bytes) -> str:
+    key = f"{DRAFT_PREFIX}/history/{user_id}/{snapshot_id}.json"
+    _put(REPORTS_BUCKET, key, content, "application/json")
+    return key
+
+
+def get_inspection_draft_snapshot(user_id, storage_key: str) -> bytes:
+    prefix = f"{DRAFT_PREFIX}/history/{user_id}/"
+    if not storage_key.startswith(prefix) or not storage_key.endswith(".json"):
+        raise ValueError("Invalid inspection draft snapshot.")
+    response = _client.get_object(Bucket=REPORTS_BUCKET, Key=storage_key)
+    with response["Body"] as body:
+        content = body.read(16 * 1024 * 1024 + 1)
+    if len(content) > 16 * 1024 * 1024:
+        raise HTTPException(413, "Inspection draft snapshot is too large.")
+    return content
 
 
 def upload_form_attachment(content: bytes, content_type: str) -> str:

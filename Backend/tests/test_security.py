@@ -130,15 +130,20 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(body["former_name"],"New Owner")
         self.assertEqual(self.request("/auth/me/name",{"full_name":"   "},method="PATCH",cookie=cookie)[0],422)
-    def test_cloud_inspection_drafts_move_limit_and_delete(self):
+    def test_cloud_inspection_drafts_keep_history_after_move_remove_and_complete(self):
         cookie = self.login()
         objects = {}
+        snapshots = {}
         def put(user_id, draft_id, content): objects[(user_id, draft_id)] = content
         def get(user_id, draft_id): return objects[(user_id, draft_id)]
-        def remove(user_id, draft_id): objects.pop((user_id, draft_id), None)
+        def snapshot(user_id, snapshot_id, content):
+            key = f"inspection-drafts/history/{user_id}/{snapshot_id}.json"
+            snapshots[key] = content
+            return key
         with patch("reports.router.put_inspection_draft", side_effect=put), \
              patch("reports.router.get_inspection_draft", side_effect=get), \
-             patch("reports.router.delete_inspection_draft", side_effect=remove):
+             patch("reports.router.put_inspection_draft_snapshot", side_effect=snapshot), \
+             patch("reports.router.get_inspection_draft_snapshot", side_effect=lambda user_id, key: snapshots[key]):
             base = {"data": {"registrationNumber": "ABC-123"}, "sections": []}
             self.assertEqual(self.request("/reports/drafts/new", base, method="PUT", cookie=cookie)[0], 200)
             self.assertEqual(self.request("/reports/drafts", method="GET", cookie=cookie)[1][0]["registrationNumber"], "ABC-123")
@@ -152,13 +157,33 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(self.request("/reports/drafts/new", base, method="PUT", cookie=cookie)[0], 409)
             self.assertEqual(self.request(f"/reports/drafts/{paused}", method="DELETE", cookie=cookie)[0], 204)
             self.assertEqual(len(self.request("/reports/drafts", method="GET", cookie=cookie)[1]), 9)
+            history = self.request("/reports/draft-history", method="GET", cookie=cookie)[1]
+            removed = next(item for item in history if item["event"] == "removed" and item["draftId"] == paused)
+            self.assertEqual(self.request(f'/reports/draft-history/{removed["id"]}', method="GET", cookie=cookie)[1]["data"]["registrationNumber"], "ABC-123")
+            saved_event = next(item for item in history if item["event"] == "saved")
+            self.assertEqual(self.request(f'/reports/draft-history/{saved_event["id"]}', method="GET", cookie=cookie)[0], 409)
+            self.assertTrue(any(item["event"] == "removed" and item["registrationNumber"] == "ABC-123"
+                                for item in self.request("/reports/draft-history/all", method="GET", cookie=cookie)[1]))
+            self.assertIn((self.user.id, paused), objects)
+            status, restored, _ = self.request(f'/reports/draft-history/{removed["id"]}/restore', method="POST", cookie=cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(restored["registrationNumber"], "ABC-123")
+            self.assertEqual(self.request(f'/reports/draft-history/{removed["id"]}/restore', method="POST", cookie=cookie)[0], 409)
+            self.assertEqual(self.request(f'/reports/drafts/{restored["id"]}', method="GET", cookie=cookie)[1]["data"]["registrationNumber"], "ABC-123")
             from reports.router import _finalizing_draft, _finish_draft
             remaining = self.request("/reports/drafts", method="GET", cookie=cookie)[1][0]["id"]
             row, refs = _finalizing_draft(self.db, self.user, remaining)
             self.assertEqual(refs, set())
             _finish_draft(self.db, self.user, row)
             self.assertEqual(self.request(f"/reports/drafts/{remaining}", method="GET", cookie=cookie)[0], 404)
-            self.assertNotIn((self.user.id, remaining), objects)
+            self.assertIn((self.user.id, remaining), objects)
+            self.assertTrue(any(item["event"] == "completed" and item["draftId"] == remaining
+                                for item in self.request("/reports/draft-history", method="GET", cookie=cookie)[1]))
+            still_active = self.request("/reports/drafts", method="GET", cookie=cookie)[1][0]["id"]
+            row, _ = _finalizing_draft(self.db, self.user, still_active)
+            with patch("reports.router.put_inspection_draft_snapshot", side_effect=RuntimeError("storage unavailable")):
+                _finish_draft(self.db, self.user, row)
+            self.assertEqual(self.request(f"/reports/drafts/{still_active}", method="GET", cookie=cookie)[0], 200)
     def test_shared_rate_limit(self):
         consume(self.db,"test","caller",1,60)
         with Session(self.engine) as second:

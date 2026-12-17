@@ -114,6 +114,18 @@ export function listCloudDrafts() {
   return apiRequest("/reports/drafts")
 }
 
+export function listRemovedDrafts(page = 0) {
+  return apiRequest(`/reports/draft-history?event=removed&limit=50&offset=${page * 50}`)
+}
+
+export function restoreRemovedDraft(historyId) {
+  return apiRequest(`/reports/draft-history/${encodeURIComponent(historyId)}/restore`, { method: "POST" })
+}
+
+export function listAllDraftActivity(page = 0) {
+  return apiRequest(`/reports/draft-history/all?limit=50&offset=${page * 50}`)
+}
+
 export function getCloudDraft(id) {
   return apiRequest(`/reports/drafts/${encodeURIComponent(id)}`)
 }

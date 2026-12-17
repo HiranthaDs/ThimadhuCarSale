@@ -50,3 +50,20 @@ class InspectionDraft(Base):
     registration_number: Mapped[str | None] = mapped_column(String(60), nullable=True)
     scan_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class InspectionDraftHistory(Base):
+    __tablename__ = "inspection_draft_history"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    draft_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    # No foreign key: history must survive deletion of a completed report.
+    report_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    registration_number: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    scan_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    event: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_history_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Autosave events record metadata; lifecycle events retain full snapshots.
+    storage_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

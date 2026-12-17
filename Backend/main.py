@@ -125,6 +125,7 @@ def migrate_schema():
             "CREATE INDEX IF NOT EXISTS ix_clients_created_id ON client_profiles (created_at DESC, id DESC)",
             "CREATE INDEX IF NOT EXISTS ix_blacklist_created_id ON vehicle_blacklist (created_at DESC, id DESC)",
             "CREATE INDEX IF NOT EXISTS ix_reminders_date ON reminders (remind_date, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_draft_history_user_created ON inspection_draft_history (user_id, created_at DESC, id DESC)",
         ):
             conn.execute(text(statement))
         # Rename legacy copy labels without changing their stored file references.

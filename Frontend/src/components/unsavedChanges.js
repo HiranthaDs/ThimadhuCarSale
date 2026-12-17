@@ -51,7 +51,9 @@ export async function confirmDiscard() {
   const label = [...dirtyForms.values()][0]
   const discard = await confirmDialog({
     title: `Discard this ${label}?`,
-    message: "Everything you've entered will be lost.",
+    message: label === "inspection report"
+      ? "Unsaved changes on this device will be lost. The last cloud save will remain in Archived Inspections."
+      : "Everything you've entered will be lost.",
     confirmLabel: "Discard",
     cancelLabel: "Keep editing",
     danger: true,
@@ -64,7 +66,11 @@ export async function confirmCloseForm(label) {
   const unsaved = dirtyForms.size > 0
   const close = await confirmDialog({
     title: `Close this ${label}?`,
-    message: unsaved ? "Everything you've entered will be lost." : "You can open it again at any time.",
+    message: unsaved
+      ? label === "inspection report"
+        ? "Unsaved changes on this device will be lost. The last cloud save will remain in Archived Inspections."
+        : "Everything you've entered will be lost."
+      : "You can open it again at any time.",
     confirmLabel: "Close",
     cancelLabel: "Keep editing",
     danger: unsaved,

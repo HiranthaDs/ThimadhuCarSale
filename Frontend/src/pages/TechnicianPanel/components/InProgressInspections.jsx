@@ -1,12 +1,21 @@
 import { useEffect, useState } from "react"
 import { clearLocalDraft, listPausedInspections } from "../../../components/localDraft"
-import { deleteCloudDraft, listCloudDrafts } from "../../../api/reports"
+import { deleteCloudDraft, listAllDraftActivity, listCloudDrafts, listRemovedDrafts, restoreRemovedDraft } from "../../../api/reports"
 import { confirmDialog } from "../../../components/ConfirmDialog"
 
-export default function InProgressInspections({ draftOwner, open, onToggle, onResume }) {
+export default function InProgressInspections({ draftOwner, open, onToggle, onResume, showAllHistory = false }) {
   const [items, setItems] = useState([])
   const [error, setError] = useState("")
   const [busyKey, setBusyKey] = useState(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [removed, setRemoved] = useState([])
+  const [historyPage, setHistoryPage] = useState(0)
+  const [historyError, setHistoryError] = useState("")
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [activityOpen, setActivityOpen] = useState(false)
+  const [activity, setActivity] = useState([])
+  const [activityPage, setActivityPage] = useState(0)
+  const [activityError, setActivityError] = useState("")
 
   async function refresh() {
     if (!draftOwner) return
@@ -29,11 +38,32 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
 
   useEffect(() => { refresh() }, [draftOwner, open])
 
+  useEffect(() => {
+    if (!open || !historyOpen || !draftOwner) return
+    let active = true
+    setHistoryLoading(true)
+    listRemovedDrafts(historyPage).then((rows) => {
+      if (active) setRemoved((previous) => historyPage ? [...previous, ...rows] : rows)
+    }).catch((err) => {
+      if (active) setHistoryError(err.message || "Could not load removed inspections.")
+    }).finally(() => { if (active) setHistoryLoading(false) })
+    return () => { active = false }
+  }, [open, historyOpen, draftOwner, historyPage])
+
+  useEffect(() => {
+    if (!open || !activityOpen || !showAllHistory) return
+    let active = true
+    listAllDraftActivity(activityPage).then((rows) => {
+      if (active) setActivity((previous) => activityPage ? [...previous, ...rows] : rows)
+    }).catch((err) => { if (active) setActivityError(err.message || "Could not load draft activity.") })
+    return () => { active = false }
+  }, [open, activityOpen, activityPage, showAllHistory])
+
   async function remove(item) {
     const confirmed = await confirmDialog({
-      title: "Remove inspection in progress?",
-      message: "This removes the saved answers and images from this device.",
-      confirmLabel: "Remove",
+      title: "Archive inspection in progress?",
+      message: "This moves the inspection out of In Progress. A saved copy remains in Archived Inspections.",
+      confirmLabel: "Archive",
       danger: true,
     })
     if (!confirmed) return
@@ -42,8 +72,26 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
       await deleteCloudDraft(item.id)
       await clearLocalDraft(item.key)
       await refresh()
+      if (historyOpen) {
+        setHistoryPage(0)
+        setRemoved(await listRemovedDrafts(0))
+      }
     } catch {
       setError("Could not remove this inspection.")
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function restore(item) {
+    setBusyKey(item.id)
+    setHistoryError("")
+    try {
+      await restoreRemovedDraft(item.id)
+      await refresh()
+      setRemoved((items) => items.map((row) => row.id === item.id ? { ...row, restored: true } : row))
+    } catch (err) {
+      setHistoryError(err.message || "Could not restore this inspection.")
     } finally {
       setBusyKey(null)
     }
@@ -55,15 +103,53 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
     </button>
     {open && <section className="tp-in-progress-list" aria-label="In progress inspections">
       <h3>In Progress Inspections <span>{items.length}/10</span></h3>
-      <p>Saved on this device. Select a registration number to continue.</p>
+      <p>Select a registration number to continue.</p>
       {error && <p className="tp-form-error" role="alert">{error}</p>}
       {!items.length && !error && <p>No inspections in progress.</p>}
       {items.map((item) => <div className="tp-in-progress-row" key={item.key}>
         <div><strong>{item.registrationNumber || "Registration number not entered"}</strong>
           <small>{item.reportId ? "Editing report" : "New report"} · {new Date(item.savedAt).toLocaleString()}</small></div>
         <button type="button" className="tp-form-btn tp-form-btn-primary" onClick={() => onResume(item)}>Continue</button>
-        <button type="button" className="tp-form-btn tp-form-btn-secondary" disabled={busyKey === item.key} onClick={() => remove(item)}>Remove</button>
+        <button type="button" className="tp-form-btn tp-form-btn-secondary" disabled={busyKey === item.key} onClick={() => remove(item)}>Archive</button>
       </div>)}
+      <button type="button" className="tp-form-btn tp-form-btn-secondary" onClick={() => {
+        setHistoryOpen((value) => !value)
+        setHistoryPage(0)
+        setHistoryError("")
+      }} aria-expanded={historyOpen}>Archived Inspections</button>
+      {historyOpen && <div className="tp-in-progress-history">
+        <h4>Archived Inspections</h4>
+        <p>Saved copies can be restored to In Progress.</p>
+        {historyError && <p className="tp-form-error" role="alert">{historyError}</p>}
+        {!historyLoading && !removed.length && !historyError && <p>No archived inspections saved yet.</p>}
+        {removed.map((item) => <div className="tp-in-progress-row" key={item.id}>
+          <div><strong>{item.registrationNumber || "Registration number not entered"}</strong>
+            <small>{new Date(item.savedAt).toLocaleString()}</small></div>
+          <button type="button" className="tp-form-btn tp-form-btn-primary" disabled={busyKey === item.id || item.restored}
+            onClick={() => restore(item)}>{item.restored ? "Restored" : busyKey === item.id ? "Restoring…" : "Restore"}</button>
+        </div>)}
+        {historyLoading && <p>Loading…</p>}
+        {removed.length >= (historyPage + 1) * 50 && !historyLoading && <button type="button" className="tp-form-btn tp-form-btn-secondary"
+          onClick={() => setHistoryPage((page) => page + 1)}>Load more</button>}
+      </div>}
+      {showAllHistory && <>
+        <button type="button" className="tp-form-btn tp-form-btn-secondary" onClick={() => {
+          setActivityOpen((value) => !value)
+          setActivityPage(0)
+          setActivityError("")
+        }} aria-expanded={activityOpen}>Draft Activity</button>
+        {activityOpen && <div className="tp-in-progress-history">
+          <h4>Draft Activity</h4>
+          {activityError && <p className="tp-form-error" role="alert">{activityError}</p>}
+          {!activity.length && !activityError && <p>No draft activity recorded yet.</p>}
+          {activity.map((entry) => <div className="tp-in-progress-row" key={entry.id}>
+            <div><strong>{entry.registrationNumber || "Registration number not entered"}</strong>
+              <small>{entry.userName} · {entry.event} · {new Date(entry.savedAt).toLocaleString()}</small></div>
+          </div>)}
+          {activity.length >= (activityPage + 1) * 50 && <button type="button" className="tp-form-btn tp-form-btn-secondary"
+            onClick={() => setActivityPage((page) => page + 1)}>Load more</button>}
+        </div>}
+      </>}
     </section>}
   </>
 }
