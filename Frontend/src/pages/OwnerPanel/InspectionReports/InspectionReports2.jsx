@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react"
-import { createScan2Report, deleteReport, getReport, listReportPairs, reportViewUrl } from "../../../api/reports"
+import { createScan2Report, getReport, listReportPairs, reportViewUrl } from "../../../api/reports"
 import { ApproveReportButton, ReportStatusBadge } from "../../TechnicianPanel/components/reportStatus"
 import ApprovedBy from "../../../components/ApprovedBy"
 import InspectionForm from "../../TechnicianPanel/components/InspectionForm"
 import InspectionReport from "../../TechnicianPanel/components/InspectionReport"
 import UploadInspectionReport from "../../TechnicianPanel/components/UploadInspectionReport"
-import { confirmDialog } from "../../../components/ConfirmDialog"
 
 // "Inspection Report 2" — Scan 2 of an already-approved inspection.
 //
@@ -92,26 +91,6 @@ export default function InspectionReports2({ token, draftOwner, canCreate = true
       await openScan2(scan2.id)
     } catch (err) {
       setActionError(err.message || "Failed to load Inspection Report 2.")
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  async function handleDeleteScan2(scan2) {
-    const confirmed = await confirmDialog({
-      title: "Delete Inspection Report 2?",
-      message: "This uploaded report will be permanently deleted.",
-      confirmLabel: "Delete",
-      danger: true,
-    })
-    if (!confirmed) return
-    setActionError("")
-    setBusyId(scan2.id)
-    try {
-      await deleteReport(token, scan2.id)
-      loadReports()
-    } catch (err) {
-      setActionError(err.message || "Failed to delete Inspection Report 2.")
     } finally {
       setBusyId(null)
     }
@@ -205,16 +184,6 @@ export default function InspectionReports2({ token, draftOwner, canCreate = true
             onApproved={() => loadReports()}
             onError={setActionError}
           />
-          {scan2.can_delete && (
-            <button
-              type="button"
-              className="tp-reports-btn tp-reports-btn-danger"
-              disabled={busyId === scan2.id}
-              onClick={() => handleDeleteScan2(scan2)}
-            >
-              {busyId === scan2.id ? "Deleting…" : "Delete"}
-            </button>
-          )}
           <ReportStatusBadge status={scan2.status} waitingFor={scan2.waiting_for} />
           <span className="tp-inspections-date-link">
             <span className="tp-inspections-date">{formatDate(scan2.created_at)}</span>

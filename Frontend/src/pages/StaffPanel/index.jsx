@@ -181,7 +181,8 @@ export default function StaffPanel({ role, permissions = [], username, draftOwne
               {showForm ? "Close Inspection Report" : "+ Inspection Report"}
             </button>}
             {(role === "admin" || can("reports.upload") || can("reports.create")) && <UploadInspectionReport token={token} onUploaded={() => setUploadRevision(value => value + 1)} />}
-            {role !== "admin" && can("reports.create") && <InProgressInspections draftOwner={draftOwner} open={inProgressOpen}
+            {(can("reports.create") || can("reports.review") || can("reports.upload") || can("reports2.view")) && <InProgressInspections draftOwner={draftOwner} open={inProgressOpen}
+              showActive={role !== "admin" && can("reports.create")}
               onToggle={async () => { if (showForm && !(await confirmDiscard())) return; setShowForm(false); setInProgressOpen(value => !value) }}
               onResume={resumeInspection} />}
             </div>

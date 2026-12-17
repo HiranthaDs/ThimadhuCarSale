@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from sqlalchemy import select, func
 from starlette.concurrency import run_in_threadpool
 from core.config import get_settings
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 can_read = require_permission("reports.view", "reports2.view")
 can_write = require_permission("reports.create", "reports2.create")
+can_read_history = require_permission("reports.create", "reports.review", "reports2.create", "reports.upload", "reports2.view")
 can_read_form = require_permission("reports.view", "reports2.view", "reports.create", "reports2.create", "reports.form.edit")
 can_edit_form = require_permission("reports.form.edit")
 
@@ -57,6 +58,19 @@ def _record_draft_history(db: Session, user_id, draft_id: str, content: bytes, *
     return entry
 
 
+def _archive_report_without_draft(db: Session, user: User, report):
+    if db.scalar(select(InspectionDraftHistory.id).where(
+        InspectionDraftHistory.report_id == report.id,
+        InspectionDraftHistory.event == "completed")):
+        return
+    db.add(InspectionDraftHistory(user_id=user.id, draft_id=f"report:{report.id}",
+                                  report_id=report.id,
+                                  registration_number=(report.registration_number or report.file_name or "")[:60],
+                                  scan_number=2 if is_scan2(report.registration_number) else 1,
+                                  event="completed", storage_key=None))
+    db.commit()
+
+
 @router.get("/draft-history/all")
 def list_all_draft_history(limit: int = Query(default=50, ge=1, le=200),
                            offset: int = Query(default=0, ge=0, le=100000),
@@ -71,22 +85,49 @@ def list_all_draft_history(limit: int = Query(default=50, ge=1, le=200),
 
 
 @router.get("/draft-history")
-def list_draft_history(event: str | None = Query(default=None, pattern="^(saved|moved|removed|completed|restored)$"),
+def list_draft_history(request: Request,
+                       event: str | None = Query(default=None, pattern="^(saved|moved|removed|completed|restored|archived)$"),
+                       all_users: bool = Query(default=False),
                        limit: int = Query(default=100, ge=1, le=200),
                        offset: int = Query(default=0, ge=0, le=100000),
-                       db: Session = Depends(get_db), current_user: User = Depends(can_write)):
-    stmt = select(InspectionDraftHistory).where(InspectionDraftHistory.user_id == current_user.id)
-    if event:
+                       db: Session = Depends(get_db), current_user: User = Depends(can_read_history)):
+    if all_users and current_user.role.value != "owner":
+        raise HTTPException(403, "Only the owner can view all archived inspections.")
+    stmt = select(InspectionDraftHistory)
+    if not all_users:
+        stmt = stmt.where(InspectionDraftHistory.user_id == current_user.id)
+    if event == "archived":
+        stmt = stmt.where(InspectionDraftHistory.event.in_(("removed", "completed")))
+    elif event:
         stmt = stmt.where(InspectionDraftHistory.event == event)
     rows = db.scalars(stmt.order_by(InspectionDraftHistory.created_at.desc(), InspectionDraftHistory.id.desc())
                       .limit(limit).offset(offset)).all()
     restored_ids = set(db.scalars(select(InspectionDraftHistory.source_history_id).where(
-        InspectionDraftHistory.user_id == current_user.id,
         InspectionDraftHistory.source_history_id.in_([row.id for row in rows])))) if rows else set()
+    users = {user.id: user.full_name for user in db.scalars(select(User).where(
+        User.id.in_({row.user_id for row in rows})))} if rows else {}
+    report_ids = {row.report_id for row in rows if row.event == "completed" and row.report_id}
+    reports = {report.id: report for report in db.scalars(select(InspectionReport)
+        .options(defer(InspectionReport.form_data)).where(
+        InspectionReport.id.in_(report_ids)))} if report_ids else {}
+    permissions = request.state.permissions
+    def can_delete(report):
+        if not report:
+            return False
+        if is_scan2(report.registration_number) and report.file_name:
+            return _can_delete_uploaded_scan2(report, request)
+        return "reports.review" in permissions or ("reports.create" in permissions
+            and report.status == STATUS_PENDING and report.created_by == current_user.id)
     return [{"id": str(row.id), "draftId": row.draft_id, "event": row.event,
+             "userName": users.get(row.user_id), "canRestore": row.user_id == current_user.id
+                 and row.event == "removed" and row.id not in restored_ids
+                 and bool({"reports.create", "reports2.create"} & permissions),
              "reportId": str(row.report_id) if row.report_id else None,
              "registrationNumber": row.registration_number, "scanNumber": row.scan_number,
-             "savedAt": _draft_time(row.created_at), "restored": row.id in restored_ids} for row in rows]
+             "savedAt": _draft_time(row.created_at), "restored": row.id in restored_ids,
+             "reportExists": row.report_id in reports if row.event == "completed" else None,
+             "canDeleteReport": can_delete(reports.get(row.report_id)) if row.event == "completed" else False}
+            for row in rows]
 
 
 @router.get("/draft-history/{history_id}")
@@ -455,6 +496,8 @@ async def upload_report_pdf(
         allowed_refs=draft_refs,
     )
     _finish_draft(db, current_user, draft, report.id)
+    if not draft:
+        _archive_report_without_draft(db, current_user, report)
     return _to_out(report, request, service)
 
 
@@ -632,6 +675,7 @@ def create_scan2_report(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    _archive_report_without_draft(db, current_user, copy)
     return _to_out(copy, request, service)
 
 

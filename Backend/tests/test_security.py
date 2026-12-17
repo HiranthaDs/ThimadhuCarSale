@@ -184,6 +184,20 @@ class SecurityTests(unittest.TestCase):
             with patch("reports.router.put_inspection_draft_snapshot", side_effect=RuntimeError("storage unavailable")):
                 _finish_draft(self.db, self.user, row)
             self.assertEqual(self.request(f"/reports/drafts/{still_active}", method="GET", cookie=cookie)[0], 200)
+
+    def test_submitted_report_without_draft_is_visible_in_archive(self):
+        from reports.router import _archive_report_without_draft, list_draft_history
+        report = ReportRepository(self.db).create(created_by=self.user.id,
+            registration_number="ABC-123", url="r2://reports/test.pdf")
+        _archive_report_without_draft(self.db, self.user, report)
+        request = SimpleNamespace(state=SimpleNamespace(
+            permissions={"reports.create", "reports.review"}, user_id=self.user.id))
+        rows = list_draft_history(request, event="archived", all_users=True,
+                                  limit=100, offset=0, db=self.db, current_user=self.user)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reportId"], str(report.id))
+        self.assertTrue(rows[0]["reportExists"])
+        self.assertTrue(rows[0]["canDeleteReport"])
     def test_shared_rate_limit(self):
         consume(self.db,"test","caller",1,60)
         with Session(self.engine) as second:

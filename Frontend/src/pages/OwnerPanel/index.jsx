@@ -259,7 +259,8 @@ export default function OwnerPanel({ role: userRole = "owner", permissions = [],
             </button>
           )}
           {userRole !== "ceo" && (can("reports.upload") || can("reports.create")) && <UploadInspectionReport token={token} onUploaded={() => setUploadRevision(value => value + 1)} />}
-          {can("reports.create") && <InProgressInspections draftOwner={draftOwner} open={inProgressOpen} showAllHistory={userRole === "owner"}
+          {(can("reports.create") || can("reports.review") || can("reports.upload") || can("reports2.view")) && <InProgressInspections draftOwner={draftOwner} open={inProgressOpen} showAllHistory={userRole === "owner"}
+            showActive={can("reports.create")}
             onToggle={async () => { if (showReportForm && !(await confirmDiscard())) return; setShowReportForm(false); setInProgressOpen(value => !value) }}
             onResume={resumeInspection} />}
           </div>

@@ -114,8 +114,8 @@ export function listCloudDrafts() {
   return apiRequest("/reports/drafts")
 }
 
-export function listRemovedDrafts(page = 0) {
-  return apiRequest(`/reports/draft-history?event=removed&limit=50&offset=${page * 50}`)
+export function listArchivedInspections(page = 0, allUsers = false) {
+  return apiRequest(`/reports/draft-history?event=archived&limit=50&offset=${page * 50}${allUsers ? "&all_users=true" : ""}`)
 }
 
 export function restoreRemovedDraft(historyId) {

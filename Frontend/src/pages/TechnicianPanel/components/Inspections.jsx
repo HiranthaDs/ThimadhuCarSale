@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react"
-import { deleteReport, downloadReportPdf, isUploadedReport2, listReports, reportViewUrl } from "../../../api/reports"
+import { downloadReportPdf, isUploadedReport2, listReports, reportViewUrl } from "../../../api/reports"
 import { ApproveReportButton, ReportStatusBadge, ReportStatusFilter } from "./reportStatus"
-import { confirmDialog } from "../../../components/ConfirmDialog"
 import ApprovedBy from "../../../components/ApprovedBy"
 import { DownloadIcon } from "../Icons"
 
@@ -14,7 +13,6 @@ export default function Inspections({ token, canEdit = true, onEdit }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [actionError, setActionError] = useState("")
-  const [busyId, setBusyId] = useState(null)
   const [downloadingId, setDownloadingId] = useState(null)
 
   useEffect(() => {
@@ -29,26 +27,6 @@ export default function Inspections({ token, canEdit = true, onEdit }) {
     }, 300)
     return () => { clearTimeout(handle); requestNumber.current += 1 }
   }, [token, query, statusFilter, page])
-
-  async function handleDelete(report) {
-    const confirmed = await confirmDialog({
-      title: "Delete inspection report?",
-      message: "This cannot be undone.",
-      confirmLabel: "Delete",
-      danger: true,
-    })
-    if (!confirmed) return
-    setActionError("")
-    setBusyId(report.id)
-    try {
-      await deleteReport(token, report.id)
-      setReports((prev) => prev.filter((r) => r.id !== report.id))
-    } catch (err) {
-      setActionError(err.message || "Failed to delete report.")
-    } finally {
-      setBusyId(null)
-    }
-  }
 
   async function handleDownload(report) {
     setActionError("")
@@ -116,16 +94,6 @@ export default function Inspections({ token, canEdit = true, onEdit }) {
                       onClick={() => onEdit?.(report)}
                     >
                       Edit
-                    </button>
-                  )}
-                  {(isUploadedReport2(report) ? report.can_delete : canEdit && report.status === "pending") && (
-                    <button
-                      type="button"
-                      className="tp-reports-btn tp-reports-btn-danger"
-                      disabled={busyId === report.id}
-                      onClick={() => handleDelete(report)}
-                    >
-                      {busyId === report.id ? "Deleting…" : "Delete"}
                     </button>
                   )}
                   <ApproveReportButton

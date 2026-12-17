@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react"
-import { deleteReport, downloadReportPdf, getReport, isUploadedReport2, listReports, reportViewUrl, updateReport, updateReportStatus } from "../../../api/reports"
+import { downloadReportPdf, getReport, listReports, reportViewUrl, updateReport, updateReportStatus } from "../../../api/reports"
 import { ApproveReportButton, ReportStatusBadge, ReportStatusFilter } from "../../TechnicianPanel/components/reportStatus"
-import { confirmDialog } from "../../../components/ConfirmDialog"
 import ApprovedBy from "../../../components/ApprovedBy"
 import { DownloadIcon } from "../../TechnicianPanel/Icons"
 import InspectionForm from "../../TechnicianPanel/components/InspectionForm"
 import InspectionReport from "../../TechnicianPanel/components/InspectionReport"
 
-// canReview: may edit, send back for modifications, and delete any report.
+// canReview: may edit and send back for modifications.
 // canCheck: may give the final "Mark Checked" — the owner only.
 export default function InspectionReports({ token, draftOwner, onPaused, canReview = true, canCheck = true }) {
   const requestNumber = useRef(0)
@@ -56,27 +55,6 @@ export default function InspectionReports({ token, draftOwner, onPaused, canRevi
       setReports((prev) => prev.map((r) => (r.id === report.id ? updated : r)))
     } catch (err) {
       setActionError(err.message || "Failed to update status.")
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  async function handleDelete(report) {
-    const confirmed = await confirmDialog({
-      title: "Delete inspection report?",
-      message: "This cannot be undone.",
-      confirmLabel: "Delete",
-      danger: true,
-    })
-    if (!confirmed) return
-    setActionError("")
-    setBusyId(report.id)
-    setBusyAction("delete")
-    try {
-      await deleteReport(token, report.id)
-      setReports((prev) => prev.filter((r) => r.id !== report.id))
-    } catch (err) {
-      setActionError(err.message || "Failed to delete report.")
     } finally {
       setBusyId(null)
     }
@@ -314,21 +292,6 @@ export default function InspectionReports({ token, draftOwner, onPaused, canRevi
                     "Needs Modifications"
                   )}
                 </button>
-                {(!isUploadedReport2(report) || report.can_delete) && <button
-                  type="button"
-                  className="tp-reports-btn tp-reports-btn-danger"
-                  disabled={busyId === report.id}
-                  onClick={() => handleDelete(report)}
-                >
-                  {busyId === report.id && busyAction === "delete" ? (
-                    <>
-                      <span className="tp-btn-spinner" aria-hidden="true" />
-                      Deleting…
-                    </>
-                  ) : (
-                    "Delete"
-                  )}
-                </button>}
               </div>
               )}
 

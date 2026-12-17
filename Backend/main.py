@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import uuid
 
 from pathlib import Path
 
@@ -128,6 +129,25 @@ def migrate_schema():
             "CREATE INDEX IF NOT EXISTS ix_draft_history_user_created ON inspection_draft_history (user_id, created_at DESC, id DESC)",
         ):
             conn.execute(text(statement))
+        # Reports created before draft history existed still need an Archived
+        # entry, otherwise moving Delete out of report lists would hide them.
+        legacy_reports = conn.execute(text("""SELECT r.id, r.created_by, r.created_at,
+                r.registration_number, r.file_name FROM inspection_reports AS r
+            WHERE r.created_by IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM inspection_draft_history AS h
+                WHERE h.report_id = r.id AND h.event = 'completed')""")).all()
+        for report_id, creator_id, created_at, registration_number, file_name in legacy_reports:
+            label = (registration_number or file_name or "")[:60]
+            conn.execute(text("""INSERT INTO inspection_draft_history
+                (id, user_id, draft_id, report_id, registration_number, scan_number,
+                 event, storage_key, created_at)
+                VALUES (:id, :user_id, :draft_id, :report_id, :registration_number,
+                        :scan_number, 'completed', NULL, :created_at)"""), {
+                "id": uuid.uuid4(), "user_id": creator_id, "draft_id": f"report:{report_id}",
+                "report_id": report_id, "registration_number": label,
+                "scan_number": 2 if (registration_number or "").lower().endswith(("-inspection report 2", "-scan2")) else 1,
+                "created_at": created_at,
+            })
         # Rename legacy copy labels without changing their stored file references.
         conn.execute(text("""UPDATE inspection_reports AS old
             SET registration_number = left(old.registration_number, length(old.registration_number)-6) || '-Inspection Report 2'

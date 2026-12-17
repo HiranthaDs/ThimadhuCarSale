@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react"
 import { clearLocalDraft, listPausedInspections } from "../../../components/localDraft"
-import { deleteCloudDraft, listAllDraftActivity, listCloudDrafts, listRemovedDrafts, restoreRemovedDraft } from "../../../api/reports"
+import { deleteCloudDraft, deleteReport, listAllDraftActivity, listArchivedInspections, listCloudDrafts, reportViewUrl, restoreRemovedDraft } from "../../../api/reports"
 import { confirmDialog } from "../../../components/ConfirmDialog"
 
-export default function InProgressInspections({ draftOwner, open, onToggle, onResume, showAllHistory = false }) {
+export default function InProgressInspections({ draftOwner, open, onToggle, onResume, showAllHistory = false, showActive = true }) {
   const [items, setItems] = useState([])
   const [error, setError] = useState("")
   const [busyKey, setBusyKey] = useState(null)
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(!showActive)
   const [removed, setRemoved] = useState([])
   const [historyPage, setHistoryPage] = useState(0)
   const [historyError, setHistoryError] = useState("")
@@ -18,7 +18,7 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
   const [activityError, setActivityError] = useState("")
 
   async function refresh() {
-    if (!draftOwner) return
+    if (!draftOwner || !showActive) return
     try {
       const [cloudResult, localResult] = await Promise.allSettled([listCloudDrafts(), listPausedInspections(draftOwner)])
       if (cloudResult.status === "rejected" && localResult.status === "rejected") throw cloudResult.reason
@@ -42,13 +42,13 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
     if (!open || !historyOpen || !draftOwner) return
     let active = true
     setHistoryLoading(true)
-    listRemovedDrafts(historyPage).then((rows) => {
+    listArchivedInspections(historyPage, showAllHistory).then((rows) => {
       if (active) setRemoved((previous) => historyPage ? [...previous, ...rows] : rows)
     }).catch((err) => {
       if (active) setHistoryError(err.message || "Could not load removed inspections.")
     }).finally(() => { if (active) setHistoryLoading(false) })
     return () => { active = false }
-  }, [open, historyOpen, draftOwner, historyPage])
+  }, [open, historyOpen, draftOwner, historyPage, showAllHistory])
 
   useEffect(() => {
     if (!open || !activityOpen || !showAllHistory) return
@@ -74,7 +74,7 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
       await refresh()
       if (historyOpen) {
         setHistoryPage(0)
-        setRemoved(await listRemovedDrafts(0))
+        setRemoved(await listArchivedInspections(0, showAllHistory))
       }
     } catch {
       setError("Could not remove this inspection.")
@@ -89,7 +89,7 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
     try {
       await restoreRemovedDraft(item.id)
       await refresh()
-      setRemoved((items) => items.map((row) => row.id === item.id ? { ...row, restored: true } : row))
+      setRemoved((items) => items.map((row) => row.id === item.id ? { ...row, restored: true, canRestore: false } : row))
     } catch (err) {
       setHistoryError(err.message || "Could not restore this inspection.")
     } finally {
@@ -97,11 +97,34 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
     }
   }
 
+  async function removeReport(item) {
+    if (!item.reportId || !item.reportExists || !item.canDeleteReport) return
+    const confirmed = await confirmDialog({
+      title: "Delete submitted inspection report?",
+      message: "The report will be removed from Inspection Reports. Its archive history will remain.",
+      confirmLabel: "Delete Report",
+      danger: true,
+    })
+    if (!confirmed) return
+    setBusyKey(item.id)
+    setHistoryError("")
+    try {
+      await deleteReport(true, item.reportId)
+      setRemoved((items) => items.map((row) => row.reportId === item.reportId
+        ? { ...row, reportExists: false, canDeleteReport: false } : row))
+    } catch (err) {
+      setHistoryError(err.message || "Could not delete this report.")
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
   return <>
     <button type="button" className="tp-inspection-btn tp-in-progress-btn" onClick={onToggle} aria-expanded={open}>
-      In Progress Inspections{items.length ? ` (${items.length}/10)` : ""}
+      {showActive ? `In Progress Inspections${items.length ? ` (${items.length}/10)` : ""}` : "Archived Inspections"}
     </button>
-    {open && <section className="tp-in-progress-list" aria-label="In progress inspections">
+    {open && <section className="tp-in-progress-list" aria-label={showActive ? "In progress inspections" : "Archived inspections"}>
+      {showActive && <>
       <h3>In Progress Inspections <span>{items.length}/10</span></h3>
       <p>Select a registration number to continue.</p>
       {error && <p className="tp-form-error" role="alert">{error}</p>}
@@ -112,21 +135,30 @@ export default function InProgressInspections({ draftOwner, open, onToggle, onRe
         <button type="button" className="tp-form-btn tp-form-btn-primary" onClick={() => onResume(item)}>Continue</button>
         <button type="button" className="tp-form-btn tp-form-btn-secondary" disabled={busyKey === item.key} onClick={() => remove(item)}>Archive</button>
       </div>)}
+      </>}
+      {showActive && <>
       <button type="button" className="tp-form-btn tp-form-btn-secondary" onClick={() => {
         setHistoryOpen((value) => !value)
         setHistoryPage(0)
         setHistoryError("")
       }} aria-expanded={historyOpen}>Archived Inspections</button>
+      </>}
       {historyOpen && <div className="tp-in-progress-history">
         <h4>Archived Inspections</h4>
-        <p>Saved copies can be restored to In Progress.</p>
+        <p>Submitted reports and archived drafts stay here. Archived drafts can be restored.</p>
         {historyError && <p className="tp-form-error" role="alert">{historyError}</p>}
         {!historyLoading && !removed.length && !historyError && <p>No archived inspections saved yet.</p>}
         {removed.map((item) => <div className="tp-in-progress-row" key={item.id}>
           <div><strong>{item.registrationNumber || "Registration number not entered"}</strong>
-            <small>{new Date(item.savedAt).toLocaleString()}</small></div>
-          <button type="button" className="tp-form-btn tp-form-btn-primary" disabled={busyKey === item.id || item.restored}
-            onClick={() => restore(item)}>{item.restored ? "Restored" : busyKey === item.id ? "Restoring…" : "Restore"}</button>
+            <small>{item.userName ? `${item.userName} · ` : ""}{item.event === "completed" ? "Submitted" : "Archived draft"} · {new Date(item.savedAt).toLocaleString()}</small></div>
+          {item.event === "removed" && item.canRestore && <button type="button" className="tp-form-btn tp-form-btn-primary"
+            disabled={busyKey === item.id} onClick={() => restore(item)}>{busyKey === item.id ? "Restoring…" : "Restore"}</button>}
+          {item.event === "removed" && item.restored && <small>Restored</small>}
+          {item.event === "completed" && item.reportExists && <a className="tp-form-btn tp-form-btn-secondary"
+            href={reportViewUrl(item.reportId)} target="_blank" rel="noreferrer">View Report</a>}
+          {item.event === "completed" && !item.reportExists && <small>Report deleted</small>}
+          {item.event === "completed" && item.canDeleteReport && <button type="button" className="tp-form-btn tp-form-btn-secondary"
+            disabled={busyKey === item.id} onClick={() => removeReport(item)}>{busyKey === item.id ? "Deleting…" : "Delete Report"}</button>}
         </div>)}
         {historyLoading && <p>Loading…</p>}
         {removed.length >= (historyPage + 1) * 50 && !historyLoading && <button type="button" className="tp-form-btn tp-form-btn-secondary"
